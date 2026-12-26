@@ -59,11 +59,11 @@ const isFallback = (s: Settings, agent: string, model: string): boolean => {
 };
 
 /** When the implementer's model is unknown, only the fallback reviewer may judge the work. */
-export function unknownImplementerCheck(s: Settings, agent: string, model: string, workerRef: string):
+export function unknownImplementerCheck(s: Settings, agent: string, model: string, what: string):
   { ok: true; fallback: string } | { ok: false; error: string } {
   const f = fallbackReviewer(s);
-  if (f && isFallback(s, agent, model)) return { ok: true, fallback: `the model of worker ${workerRef} is unknown, so the fallback reviewer ${f.model} was used` };
-  return { ok: false, error: `Cannot check independence: the model of worker ${workerRef} is unknown (it was only watched). ${f ? `Launch the fallback reviewer instead: agent ${f.agent}, model ${f.model}.` : 'No fallback reviewer is set in the Orca settings.'}` };
+  if (f && isFallback(s, agent, model)) return { ok: true, fallback: `the model of ${what} is unknown, so the fallback reviewer ${f.model} was used` };
+  return { ok: false, error: `Cannot check independence: the model of ${what} is unknown. ${f ? `Launch the fallback reviewer instead: agent ${f.agent}, model ${f.model}.` : 'No fallback reviewer is set in the Orca settings.'}` };
 }
 
 export function independenceCheck(s: Settings, purpose: Role, agent: string, model: string, implementers: Implementer[], taskLabel: string):

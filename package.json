@@ -1,6 +1,6 @@
 {
   "name": "paperclip-plugin-orca",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Paperclip plugin: wakes the assignee of a task when an Orca coding worker finishes, replacing the shell orca-bridge.",
   "license": "MIT",
   "private": false,

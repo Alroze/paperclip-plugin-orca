@@ -129,7 +129,7 @@ describe('independence in orca_worker_launch', () => {
   test('review needs reviews, a known worker with a known model', async () => {
     const h = noAgents(harness());
     assert.match((await h.svc.ops.launch(args({ ...CODEX, purpose: 'review' }), RUN)).error!, /needs reviews/);
-    assert.match((await h.svc.ops.launch(args({ ...CODEX, purpose: 'review', reviews: 'nope' }), RUN)).error!, /must name a worker/);
+    assert.match((await h.svc.ops.launch(args({ ...CODEX, purpose: 'review', reviews: 'nope' }), RUN)).error!, /must name a worker .* or a task/);
     // A watched worker has no model: independence cannot be checked, so only the fallback reviewer may review it.
     h.agents.list = [];
     await h.svc.add({ task: 'ALR-123', session: '3567d36c-fb37-48de-9cb8-be66e50195c2', verify: 'v' }, RUN);
@@ -138,6 +138,18 @@ describe('independence in orca_worker_launch', () => {
     assert.match(codex, /Launch the fallback reviewer instead: agent claude, model claude-sonnet-5-6/);
     assert.equal((await h.svc.ops.launch(args({ ...SONNET, purpose: 'review', reviews: '3567d36c-fb37-48de-9cb8-be66e50195c2' }), RUN)).error, undefined);
     assert.match(h.comments.at(-1)!.body, /model of worker 3567d36c-fb37-48de-9cb8-be66e50195c2 is unknown, so the fallback reviewer claude-sonnet-5-6 was used/);
+  });
+  test('review of a task with no known implementer: only the fallback reviewer', async () => {
+    const h = noAgents(harness());
+    assert.match((await h.svc.ops.launch(args({ ...CODEX, purpose: 'review', reviews: 'ALR-123' }), RUN)).error!, /model of the work on ALR-123 \(no implementing worker is known\) is unknown\. Launch the fallback reviewer/);
+    assert.equal((await h.svc.ops.launch(args({ ...SONNET, purpose: 'review', reviews: 'ALR-123' }), RUN)).error, undefined);
+    assert.match(h.comments.at(-1)!.body, /fallback reviewer claude-sonnet-5-6 was used/);
+  });
+  test('review of a task with known implementers checks against all of them', async () => {
+    const h = noAgents(harness());
+    await impl(h);   // Anthropic Haiku on ALR-123
+    assert.match((await h.svc.ops.launch(args({ ...SONNET, purpose: 'review', reviews: 'ALR-123' }), RUN)).error!, /shares its provider/);
+    assert.equal((await h.svc.ops.launch(args({ ...CODEX, purpose: 'review', reviews: 'ALR-123' }), RUN)).error, undefined);
   });
   test('with no fallback reviewer set, a watched worker cannot be reviewed', async () => {
     const h = noAgents(harness({ fallbackReviewer: '' }));

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2
+
+- A review may name a task in `reviews`, for work done outside a plugin worker (for example commits made in the agent's own run). The reviewer is checked against every implementing worker known on that task; with none known, the implementer is unknown and only the fallback reviewer may review it.
+
 ## 0.4.1
 
 - Fallback reviewer (setting `fallbackReviewer`, default `claude:claude-sonnet-5-6`, chosen under "Who reviews what"). It may review, QA or security-check work only when no listed model with that role is independent of every implementer (for example Anthropic, OpenAI and local Qwen all worked on it), or when the implementer's model is unknown because the session was only watched. It never judges work its own model did. The launch result and task comment say the fallback was used and why; any other model is refused with the fallback named.

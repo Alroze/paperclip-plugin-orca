@@ -218,10 +218,20 @@ export class Ops {
     if (purpose === 'review') {
       if (!ref) return { error: 'purpose "review" needs reviews: the worker id or session of the work being reviewed.' };
       const w = await this.findWorker(companyId, ref, false);
-      if (!w) return { error: 'reviews must name a worker the plugin launched or watched in your company (worker id, session id or terminal handle).' };
-      const i = toImpl(w);
-      if (!i) return { implementers: [], reviewed: w, label: w.issueIdentifier, unknownModel: w.sessionId ?? w.id };
-      return { implementers: [i], reviewed: w, label: w.issueIdentifier };
+      if (w) {
+        const i = toImpl(w);
+        if (!i) return { implementers: [], reviewed: w, label: w.issueIdentifier, unknownModel: `worker ${w.sessionId ?? w.id}` };
+        return { implementers: [i], reviewed: w, label: w.issueIdentifier };
+      }
+      // A task: work done outside a plugin worker (for example in the agent's own run). Judge every implementer known on it;
+      // with none known, the implementer is unknown and only the fallback reviewer may review it.
+      const other = await this.svc.issue(ref, companyId);
+      if (!other) return { error: 'reviews must name a worker the plugin launched or watched in your company (worker id, session id or terminal handle), or a task of your company.' };
+      const direct = all.filter((x) => x.issueId === other.id && isImpl(x));
+      const seen = new Map<string, Implementer>();
+      for (const x of direct) { const i = toImpl(x); if (i) seen.set(`${i.agent}:${i.model}`, i); }
+      if (!seen.size) return { implementers: [], reviewed: null, label: other.identifier, unknownModel: `the work on ${other.identifier} (no implementing worker is known)` };
+      return { implementers: [...seen.values()], reviewed: null, label: other.identifier };
     }
     // QA and security judge the whole task: every implementing worker on it and on tasks sharing its worktree.
     let reviewed: WorkerRow | null = null;
