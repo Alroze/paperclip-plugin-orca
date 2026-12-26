@@ -1,0 +1,69 @@
+{
+ "id": "b0ba36de-4d47-4bf1-a196-e818e9f8f3ea",
+ "ok": true,
+ "result": {
+  "agents": [
+   {
+    "orcaSessionId": "3567d36c-fb37-48de-9cb8-be66e50195c2",
+    "kind": "terminal",
+    "agent": "claude",
+    "state": "done",
+    "worktreeId": "70da4ef6-3fc3-49b7-a83d-19c12adf954f::/home/paperclip/orca/workspaces/paperclip/alr744-scheduled-summary-refresh",
+    "workspace": "alr744-scheduled-summary-refresh",
+    "updatedAt": 1798269861760
+   },
+   {
+    "orcaSessionId": "4104c1c8-d643-4543-9335-25f4278d091b",
+    "kind": "terminal",
+    "agent": "claude",
+    "state": "done",
+    "worktreeId": "70da4ef6-3fc3-49b7-a83d-19c12adf954f::/home/paperclip/orca/workspaces/paperclip/alr744-scheduled-summary-refresh",
+    "workspace": "alr744-scheduled-summary-refresh",
+    "updatedAt": 1798276847960
+   },
+   {
+    "orcaSessionId": "62d38dc3-7dfa-4944-927a-9cd3e8fc3e6d",
+    "kind": "terminal",
+    "agent": "claude",
+    "state": "done",
+    "worktreeId": "70da4ef6-3fc3-49b7-a83d-19c12adf954f::/home/paperclip/orca/workspaces/paperclip/alr744-scheduled-summary-refresh",
+    "workspace": "alr744-scheduled-summary-refresh",
+    "updatedAt": 1798289370211
+   },
+   {
+    "orcaSessionId": "be9c9ecf-d940-464d-86e2-37cbf6296edc",
+    "kind": "terminal",
+    "agent": "claude",
+    "state": "working",
+    "worktreeId": "70da4ef6-3fc3-49b7-a83d-19c12adf954f::/home/paperclip/orca/workspaces/paperclip/alr744-scheduled-summary-refresh",
+    "workspace": "alr744-scheduled-summary-refresh",
+    "updatedAt": 1798295501884
+   },
+   {
+    "orcaSessionId": "0530f8b8-e7a4-4cc4-b4f6-4566207c71d1",
+    "kind": "terminal",
+    "agent": "claude",
+    "state": "done",
+    "worktreeId": "845f3056-ee79-4a55-bc33-99aae5a00d12::/home/paperclip/orca/workspaces/KippiOwl/alr184-review-974",
+    "workspace": "alr184-review-974",
+    "updatedAt": 1798295354185
+   },
+   {
+    "orcaSessionId": "f2ff49a5-dbc2-4e87-88dd-aafd2069650d",
+    "kind": "terminal",
+    "agent": "claude",
+    "state": "working",
+    "worktreeId": "845f3056-ee79-4a55-bc33-99aae5a00d12::/home/paperclip/orca/workspaces/KippiOwl/alr184-review-974",
+    "workspace": "alr184-review-974",
+    "updatedAt": 1798295786303
+   }
+  ],
+  "truncated": false,
+  "hostScope": {
+   "hostIds": [
+    "local"
+   ],
+   "omittedHostIds": []
+  }
+ }
+}

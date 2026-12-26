@@ -30,7 +30,13 @@ export function parseAgentList(out: string): OrcaAgent[] {
   try { j = JSON.parse(out); } catch { throw new Error('orca agent list did not print JSON'); }
   const agents = (j as { result?: { agents?: unknown } })?.result?.agents;
   if (!Array.isArray(agents)) throw new Error('orca agent list JSON has no result.agents');
-  return agents.filter((a): a is OrcaAgent => !!a && typeof a === 'object' && typeof (a as OrcaAgent).orcaSessionId === 'string' && typeof (a as OrcaAgent).state === 'string');
+  return agents
+    .filter((a): a is OrcaAgent => !!a && typeof a === 'object' && typeof (a as OrcaAgent).orcaSessionId === 'string' && typeof (a as OrcaAgent).state === 'string')
+    // Orca prints updatedAt as a string of epoch milliseconds; normalise it so comparisons are numeric.
+    .map((a) => {
+      const n = Number((a as { updatedAt?: unknown }).updatedAt);
+      return { ...a, updatedAt: Number.isFinite(n) && n > 0 ? n : undefined };
+    });
 }
 
 /** Plugin workers get a reduced environment, so the CLI's HOME and config dir are set explicitly. */

@@ -27,3 +27,16 @@ test('settings fall back to defaults when missing or out of range', () => {
   assert.equal(parseSettings({ finishedAfterChecks: 0, expiryHours: 'x' }).finishedAfterChecks, 2);
   assert.equal(parseSettings({ expiryHours: 48 }).expiryHours, 48);
 });
+
+test('updatedAt is parsed from the string Orca prints, and the live output shape parses', async () => {
+  const fs = await import('node:fs');
+  const [a] = parseAgentList(JSON.stringify({ ok: true, result: { agents: [{ orcaSessionId: 'a', state: 'done', updatedAt: '1798269861760' }, { orcaSessionId: 'b', state: 'working', updatedAt: 'junk' }] } }));
+  assert.equal(a.updatedAt, 1798269861760);
+  assert.equal(parseAgentList(JSON.stringify({ result: { agents: [{ orcaSessionId: 'b', state: 'working', updatedAt: 'junk' }] } }))[0].updatedAt, undefined);
+  const live = new URL('./fixtures/orca-agent-list.json', import.meta.url);
+  if (fs.existsSync(live)) {
+    const agents = parseAgentList(fs.readFileSync(live, 'utf8'));
+    assert.ok(agents.length > 0);
+    assert.ok(agents.every((x) => x.updatedAt === undefined || typeof x.updatedAt === 'number'));
+  }
+});
