@@ -37,14 +37,15 @@ export class Ops {
   private async ownTask(taskRef: string, run: RunCtx, what: string): Promise<{ issue: IssueInfo } | { error: string }> {
     if (!taskRef) return { error: 'task is required (identifier like ALR-123 or an issue UUID).' };
     const issue = await this.svc.issue(taskRef, run.companyId);
-    if (!issue) return { error: `Task ${taskRef} was not found or is private. Paperclip hides private tasks from plugins, and private tasks never use Orca workers (company policy): do the work in your own run.` };
+    if (!issue) return { error: `Task ${taskRef} was not found, or it is not visible to you.` };
     if (issue.assigneeAgentId !== run.agentId) return { error: `Only the current assignee of ${issue.identifier} may ${what}.` };
     if (CLOSED.has(issue.status)) return { error: `${issue.identifier} is ${issue.status}.` };
     return { issue };
   }
 
-  private async comment(w: { issueId: string; companyId: string; issueIdentifier: string }, body: string): Promise<void> {
-    try { await this.d.issues.comment(w.issueId, body, w.companyId); }
+  /** Comments on the task of a tracked row, acting for the agent that registered it (used from background work). */
+  private async comment(w: { issueId: string; companyId: string; issueIdentifier: string; agentId: string }, body: string): Promise<void> {
+    try { await this.d.issues.comment(w.issueId, body, w.companyId, { actingAgentId: w.agentId }); }
     catch (e) { this.d.log.warn('task comment failed', { task: w.issueIdentifier, error: err(e) }); }
   }
 
@@ -173,7 +174,7 @@ export class Ops {
         if (a) { session = a.orcaSessionId; await this.d.store.updateWorker(w.id, { sessionId: session }); }
       } catch { break; }
     }
-    await this.comment({ issueId: t.issue.id, companyId: run.companyId, issueIdentifier: t.issue.identifier }, [
+    await this.comment({ issueId: t.issue.id, companyId: run.companyId, issueIdentifier: t.issue.identifier, agentId: run.agentId }, [
       `**Orca worker launched** (automated Orca bridge, ${utc(now)} UTC)`,
       `- Worker: \`${agent}\` model \`${model}\` (${providerOf(s, rule.provider)?.name ?? rule.provider}), purpose **${purpose}**${reviewed ? ` reviewing worker \`${reviewed.sessionId ?? reviewed.id}\` (${reviewed.model ?? '?'})` : ''}, ${data === 'sensitive' ? 'sensitive data lane' : 'code lane'}, terminal \`${launched.handle ?? '?'}\`${session ? `, session \`${session}\`` : ''}`,
       `- Worktree: \`${tree.path}\``,
@@ -336,7 +337,7 @@ export class Ops {
     let issueId: string | undefined;
     if (taskRef) {
       const issue = await this.svc.issue(taskRef, run.companyId);
-      if (!issue) return fail(`Task ${taskRef} was not found or is private. Paperclip hides private tasks from plugins, and private tasks never use Orca workers (company policy): do the work in your own run.`);
+      if (!issue) return fail(`Task ${taskRef} was not found, or it is not visible to you.`);
       issueId = issue.id;
     }
     const workers = await this.d.store.listWorkers(run.companyId, { open: true, issueId });

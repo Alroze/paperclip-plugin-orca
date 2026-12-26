@@ -85,7 +85,7 @@ describe('orca_watch_list and orca_watch_remove', () => {
     assert.equal(w[0]!.age, '3m');
     assert.equal(w[0]!.lastState, 'working');
     assert.equal(((await h.svc.list({ task: 'ALR-123' }, RUN)).data as { watches: unknown[] }).watches.length, 1);
-    assert.match((await h.svc.list({ task: 'ALR-404' }, RUN)).error!, /not found/);
+    assert.equal((await h.svc.list({ task: 'ALR-404' }, RUN)).error, 'Task ALR-404 was not found, or it is not visible to you.');
   });
   test('the registering agent and the task assignee may remove; others may not', async () => {
     const h = harness();
@@ -142,6 +142,16 @@ describe('poll', () => {
     await tick(h, 3);
     assert.equal(h.comments.length, 1, 'a finished watch never fires again');
     assert.equal(h.wakes.length, 1);
+  });
+  test('a fired watch reads, comments and wakes acting for the agent that registered it (private tasks stay reachable)', async () => {
+    const h = harness();
+    await addSession(h);
+    h.agents.list = [worker({ state: 'done' })];
+    h.gets.length = 0;
+    await tick(h, 2);
+    assert.deepEqual(h.gets.map((g) => g.actingAgentId), [AGENT]);
+    assert.equal(h.comments[0]!.actingAgentId, AGENT);
+    assert.equal(h.wakes[0]!.actingAgentId, AGENT);
   });
   test('a waiting worker says it needs attention', async () => {
     const h = harness();

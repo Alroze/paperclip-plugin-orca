@@ -77,7 +77,9 @@ export const REPO_WT: OrcaWorktree = { path: WORKTREE, repoId: 'repo1', displayN
 
 export interface Harness {
   svc: OrcaService; store: MemStore; clock: { t: number }; agents: { list: OrcaAgent[] | Error };
-  issues: Map<string, IssueInfo>; comments: { issueId: string; body: string }[]; wakes: { issueId: string; reason: string; key: string }[];
+  issues: Map<string, IssueInfo>; comments: { issueId: string; body: string; actingAgentId?: string }[]; wakes: { issueId: string; reason: string; key: string; actingAgentId?: string }[];
+  /** Issue reads with the acting agent each one named (undefined when none). */
+  gets: { ref: string; actingAgentId?: string }[];
   fail: { comment: boolean; wake: boolean; get: boolean; launch: boolean; close: boolean; rm: boolean; create: boolean }; cliCalls: { n: number };
   orca: { worktrees: OrcaWorktree[]; terminals: TerminalRow[]; launched: Record<string, string>[]; closed: string[]; removed: string[]; sent: Record<string, unknown>[]; created: Record<string, string>[]; readText: string };
   git: { dirty: Set<string>; merged: Map<string, boolean>; error: Set<string>; gone: Set<string> }; logs: { level: string; m: string }[]; settings: Settings;
@@ -90,6 +92,7 @@ export function harness(over: Partial<Settings> = {}): Harness {
   const issues = new Map<string, IssueInfo>([[ISSUE, { id: ISSUE, identifier: 'ALR-123', status: 'in_progress', assigneeAgentId: AGENT }]]);
   const comments: Harness['comments'] = [];
   const wakes: Harness['wakes'] = [];
+  const gets: Harness['gets'] = [];
   const fail = { comment: false, wake: false, get: false, launch: false, close: false, rm: false, create: false };
   const orca: Harness['orca'] = { worktrees: [REPO_WT], terminals: [{ handle: 'term_1', tabId: 'tab', leafId: 'leaf', worktreePath: WORKTREE }], launched: [], closed: [], removed: [], sent: [], created: [], readText: 'Result: done.' };
   const git: Harness['git'] = { dirty: new Set(), merged: new Map(), error: new Set(), gone: new Set() };
@@ -101,17 +104,18 @@ export function harness(over: Partial<Settings> = {}): Harness {
   const deps: Deps = {
     store,
     issues: {
-      async get(ref, companyId) {
+      async get(ref, companyId, o) {
+        gets.push({ ref, actingAgentId: o?.actingAgentId });
         if (fail.get) throw new Error('boom');
         if (companyId !== COMPANY) return null;
         return [...issues.values()].find((i) => i.id === ref || i.identifier === ref) ?? null;
       },
-      async comment(issueId, body) { if (fail.comment) throw new Error('comment refused'); comments.push({ issueId, body }); },
+      async comment(issueId, body, _c, o) { if (fail.comment) throw new Error('comment refused'); comments.push({ issueId, body, actingAgentId: o?.actingAgentId }); },
       async wake(issueId, _c, o) {
         if (fail.wake) throw new Error('Issue is not wakeable');
         // The host's idempotency key means the same key never queues a second run.
         const dup = wakes.some((w) => w.key === o.idempotencyKey);
-        wakes.push({ issueId, reason: o.reason, key: o.idempotencyKey });
+        wakes.push({ issueId, reason: o.reason, key: o.idempotencyKey, actingAgentId: o.actingAgentId });
         return { queued: !dup };
       },
     },
@@ -144,5 +148,5 @@ export function harness(over: Partial<Settings> = {}): Harness {
     uuid: () => `eeeeeeee-0000-4000-8000-${String(++u).padStart(12, '0')}`,
     log: { info: (m) => logs.push({ level: 'info', m }), warn: (m) => logs.push({ level: 'warn', m }), error: (m) => logs.push({ level: 'error', m }) },
   };
-  return { svc: new OrcaService(deps), store, clock, agents, issues, comments, wakes, fail, cliCalls, logs, settings, orca, git };
+  return { svc: new OrcaService(deps), store, clock, agents, issues, comments, wakes, gets, fail, cliCalls, logs, settings, orca, git };
 }

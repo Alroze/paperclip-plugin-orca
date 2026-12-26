@@ -8,10 +8,16 @@ import { UUID, inWorktree, type OrcaAgent } from './orca.ts';
 import type { Store, WatchRow } from './store.ts';
 
 export interface IssueInfo { id: string; identifier: string; status: string; assigneeAgentId: string | null }
+/**
+ * The agent a background call acts for (the one that registered the watch or worker). Paperclip then lets the call
+ * reach the tasks that agent can see, private ones included. Inside an agent's tool call the host always uses the
+ * calling agent, so the worker only sends this from background work.
+ */
+export interface ActingAgent { actingAgentId?: string }
 export interface IssuesPort {
-  get(issueIdOrIdentifier: string, companyId: string): Promise<IssueInfo | null>;
-  comment(issueId: string, body: string, companyId: string): Promise<void>;
-  wake(issueId: string, companyId: string, opts: { reason: string; idempotencyKey: string }): Promise<{ queued: boolean }>;
+  get(issueIdOrIdentifier: string, companyId: string, opts?: ActingAgent): Promise<IssueInfo | null>;
+  comment(issueId: string, body: string, companyId: string, opts?: ActingAgent): Promise<void>;
+  wake(issueId: string, companyId: string, opts: { reason: string; idempotencyKey: string } & ActingAgent): Promise<{ queued: boolean }>;
 }
 export interface Deps {
   store: Store;
@@ -69,7 +75,7 @@ export class OrcaService {
     if (session && !UUID.test(session)) return fail('session must be an Orca session id (UUID). Use worktree for a path or name.');
 
     const issue = await this.issue(task, run.companyId);
-    if (!issue) return fail(`Task ${task} was not found or is private. Paperclip hides private tasks from plugins, and private tasks never use Orca workers (company policy): do the work in your own run.`);
+    if (!issue) return fail(`Task ${task} was not found, or it is not visible to you.`);
     if (issue.assigneeAgentId !== run.agentId) return fail(`Only the current assignee of ${issue.identifier} may register a watch on it.`);
     if (CLOSED.has(issue.status)) return fail(`${issue.identifier} is ${issue.status}; there is nothing to wake.`);
 
@@ -99,7 +105,7 @@ export class OrcaService {
     let issueId: string | undefined;
     if (task) {
       const issue = await this.issue(task, run.companyId);
-      if (!issue) return fail(`Task ${task} was not found or is private. Paperclip hides private tasks from plugins, and private tasks never use Orca workers (company policy): do the work in your own run.`);
+      if (!issue) return fail(`Task ${task} was not found, or it is not visible to you.`);
       issueId = issue.id;
     }
     const rows = await this.d.store.listActive(run.companyId, issueId);
@@ -188,7 +194,7 @@ export class OrcaService {
     const { store, issues } = this.d;
     const now = this.d.now();
     // A transient lookup error throws here and the watch is retried next tick.
-    const issue = await issues.get(w.issueId, w.companyId);
+    const issue = await issues.get(w.issueId, w.companyId, { actingAgentId: w.agentId });
     if (!issue || CLOSED.has(issue.status)) {
       if (await store.close(w.id, 'finished', issue ? `issue_${issue.status}` : 'issue_missing', now, decision.progress.lastState)) {
         this.d.log.info('watch closed quietly', { watchId: w.id, task: w.issueIdentifier, reason: issue ? issue.status : 'issue missing' });
@@ -201,7 +207,7 @@ export class OrcaService {
     const status = decision.outcome === 'expired' ? 'expired' : 'finished';
     if (!(await store.close(w.id, status, decision.outcome, now, decision.progress.lastState))) return false;
     try {
-      await issues.comment(issue.id, this.body(w, decision, now), w.companyId);
+      await issues.comment(issue.id, this.body(w, decision, now), w.companyId, { actingAgentId: w.agentId });
     } catch (e) {
       await store.reopen(w.id);
       throw e;
@@ -209,7 +215,7 @@ export class OrcaService {
     await this.ops.onWatchEnded(w.id, decision.outcome);
     // Plugin-authored comments never wake anyone, so wake the assignee explicitly. The key makes a retry harmless.
     try {
-      const r = await issues.wake(issue.id, w.companyId, { reason: 'orca_worker_finished', idempotencyKey: `orca-watch:${w.id}:${decision.outcome}` });
+      const r = await issues.wake(issue.id, w.companyId, { reason: 'orca_worker_finished', idempotencyKey: `orca-watch:${w.id}:${decision.outcome}`, actingAgentId: w.agentId });
       this.d.log.info('watch fired', { watchId: w.id, task: w.issueIdentifier, outcome: decision.outcome, wakeQueued: r.queued });
     } catch (e) {
       this.d.log.warn('comment posted but the wake-up failed', { watchId: w.id, task: w.issueIdentifier, error: String(e instanceof Error ? e.message : e).slice(0, 200) });

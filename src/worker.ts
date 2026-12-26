@@ -5,24 +5,38 @@ import { loadCatalog } from './catalog.ts';
 import { makeCli } from './cli.ts';
 import { makeGit } from './git.ts';
 import { NS } from './namespace.ts';
+import { withActingAgent } from './acting.ts';
 import { inBackground, withScopeRetry } from './scope-retry.ts';
-import { OrcaService, type Deps } from './service.ts';
+import { OrcaService, type ActingAgent, type Deps } from './service.ts';
 import { PgStore } from './store.ts';
 import manifest from '../manifest.json' with { type: 'json' };
+
+/**
+ * ctx.issues as our Paperclip fork serves it: get, createComment and requestWakeup take an optional actingAgentId.
+ * The published SDK types lack it; scripts/sdk-acting-agent.mjs makes the bundled SDK forward it at runtime.
+ */
+interface ActingIssues {
+  get(issueId: string, companyId: string, options?: ActingAgent): ReturnType<PluginContext['issues']['get']>;
+  createComment(issueId: string, body: string, companyId: string, options?: ActingAgent): ReturnType<PluginContext['issues']['createComment']>;
+  requestWakeup(issueId: string, companyId: string, options?: Parameters<PluginContext['issues']['requestWakeup']>[2] & ActingAgent): ReturnType<PluginContext['issues']['requestWakeup']>;
+}
 
 export function depsFor(raw: PluginContext): Deps {
   // Job work runs outside a host invocation; withScopeRetry retries the host's "Missing or unknown invocation scope" refusal there.
   const ctx = withScopeRetry(raw);
+  const issues = ctx.issues as unknown as ActingIssues;
   return {
     store: new PgStore({ namespace: raw.db.namespace, query: (s, p) => ctx.db.query(s, p), execute: (s, p) => ctx.db.execute(s, p) }),
     issues: {
-      get: async (id, companyId) => {
-        const i = await ctx.issues.get(id, companyId);
+      get: async (id, companyId, o) => {
+        const i = await withActingAgent(o, (acting) => issues.get(id, companyId, acting));
         return i ? { id: i.id, identifier: i.identifier ?? id, status: i.status, assigneeAgentId: i.assigneeAgentId ?? null } : null;
       },
-      comment: async (issueId, body, companyId) => { await ctx.issues.createComment(issueId, body, companyId); },
+      comment: async (issueId, body, companyId, o) => {
+        await withActingAgent(o, (acting) => issues.createComment(issueId, body, companyId, acting));
+      },
       wake: async (issueId, companyId, o) => {
-        const r = await ctx.issues.requestWakeup(issueId, companyId, { reason: o.reason, contextSource: 'orca-bridge', idempotencyKey: o.idempotencyKey });
+        const r = await withActingAgent(o, (acting) => issues.requestWakeup(issueId, companyId, { reason: o.reason, contextSource: 'orca-bridge', idempotencyKey: o.idempotencyKey, ...acting }));
         return { queued: r.queued };
       },
     },
