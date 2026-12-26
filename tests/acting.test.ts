@@ -26,17 +26,6 @@ describe('withActingAgent', () => {
     await inBackground(() => withActingAgent(undefined, none.call));
     assert.deepEqual(none.calls, [undefined]);
   });
-  test('an agent that is gone is dropped and the call sent again; other errors are thrown', async () => {
-    const calls: (string | undefined)[] = [];
-    const r = await withActingAgent({ actingAgentId: AGENT }, async (a) => {
-      calls.push(a?.actingAgentId);
-      if (a) throw new Error('Acting agent not found or not active in this company');
-      return 'plain';
-    }, () => true);
-    assert.equal(r, 'plain');
-    assert.deepEqual(calls, [AGENT, undefined]);
-    await assert.rejects(withActingAgent({ actingAgentId: AGENT }, async () => { throw new Error('Issue not found'); }, () => true), /Issue not found/);
-  });
 });
 
 describe('bundled SDK forwards actingAgentId', () => {

@@ -43,10 +43,13 @@ export class Ops {
     return { issue };
   }
 
-  /** Comments on the task of a tracked row, acting for the agent that registered it (used from background work). */
+  /** Comments on the task of a tracked row, acting for the agent that registered it (see OrcaService.rowIssue). */
   private async comment(w: { issueId: string; companyId: string; issueIdentifier: string; agentId: string }, body: string): Promise<void> {
-    try { await this.d.issues.comment(w.issueId, body, w.companyId, { actingAgentId: w.agentId }); }
-    catch (e) { this.d.log.warn('task comment failed', { task: w.issueIdentifier, error: err(e) }); }
+    try {
+      const target = await this.svc.rowIssue(w);
+      if (!target) { this.d.log.warn('task comment skipped: the task is gone, or it was reassigned and is private', { task: w.issueIdentifier }); return; }
+      await this.d.issues.comment(w.issueId, body, w.companyId, target.acting);
+    } catch (e) { this.d.log.warn('task comment failed', { task: w.issueIdentifier, error: err(e) }); }
   }
 
   /** Finds a tracked worker by session id, terminal handle or worker id. */

@@ -2,7 +2,8 @@
 
 ## 0.4.0
 
-- Works on private tasks the calling agent can see. Needs the Paperclip build that lets a plugin act for an agent (feat/plugin-agent-issue-privacy): inside an agent's tool call Paperclip uses that agent's visibility, and the poll job names the agent that registered the watch or worker (`actingAgentId`) when it reads, comments on and wakes a task. Older Paperclip builds ignore the option, so private tasks stay out of reach there.
+- Works on private tasks the calling agent can see. Needs the Paperclip build that lets a plugin act for an agent (feat/plugin-agent-issue-privacy): inside an agent's tool call Paperclip uses that agent's visibility, and the poll job names the agent that registered the watch or worker (`actingAgentId`) when it reads, comments on and wakes a task. Paperclip accepts that only while the agent is still the task's assignee. Older Paperclip builds ignore the option, so private tasks stay out of reach there.
+- After a reassignment (or when the registering agent is gone) the poll job reads the task without acting: an open task is commented on and woken as before; a private one is skipped, its watch finished with outcome `issue_not_visible` and a warning in the plugin log.
 - A task the plugin can't reach is again reported plainly: "Task X was not found, or it is not visible to you." (replaces the 0.3.2 private-task refusal).
 - Build: the bundled plugin SDK is patched to forward `actingAgentId` on issue get, comment and wakeup (`scripts/sdk-acting-agent.mjs`); the build fails if a new SDK version no longer matches.
 

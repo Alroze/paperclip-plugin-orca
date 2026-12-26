@@ -80,6 +80,10 @@ export interface Harness {
   issues: Map<string, IssueInfo>; comments: { issueId: string; body: string; actingAgentId?: string }[]; wakes: { issueId: string; reason: string; key: string; actingAgentId?: string }[];
   /** Issue reads with the acting agent each one named (undefined when none). */
   gets: { ref: string; actingAgentId?: string }[];
+  /** Private tasks: like Paperclip, a read without an acting agent doesn't see them. */
+  privateIssues: Set<string>;
+  /** Agents Paperclip refuses as acting agents (terminated). */
+  goneAgents: Set<string>;
   fail: { comment: boolean; wake: boolean; get: boolean; launch: boolean; close: boolean; rm: boolean; create: boolean }; cliCalls: { n: number };
   orca: { worktrees: OrcaWorktree[]; terminals: TerminalRow[]; launched: Record<string, string>[]; closed: string[]; removed: string[]; sent: Record<string, unknown>[]; created: Record<string, string>[]; readText: string };
   git: { dirty: Set<string>; merged: Map<string, boolean>; error: Set<string>; gone: Set<string> }; logs: { level: string; m: string }[]; settings: Settings;
@@ -93,6 +97,14 @@ export function harness(over: Partial<Settings> = {}): Harness {
   const comments: Harness['comments'] = [];
   const wakes: Harness['wakes'] = [];
   const gets: Harness['gets'] = [];
+  const privateIssues = new Set<string>();
+  const goneAgents = new Set<string>();
+  // Paperclip's rule for background actingAgentId: the agent must be active and the task's current assignee.
+  const actingRefused = (i: IssueInfo, o?: { actingAgentId?: string }) => {
+    if (!o?.actingAgentId) return false;
+    if (goneAgents.has(o.actingAgentId)) throw new Error('Acting agent not found or not active in this company');
+    return i.assigneeAgentId !== o.actingAgentId;
+  };
   const fail = { comment: false, wake: false, get: false, launch: false, close: false, rm: false, create: false };
   const orca: Harness['orca'] = { worktrees: [REPO_WT], terminals: [{ handle: 'term_1', tabId: 'tab', leafId: 'leaf', worktreePath: WORKTREE }], launched: [], closed: [], removed: [], sent: [], created: [], readText: 'Result: done.' };
   const git: Harness['git'] = { dirty: new Set(), merged: new Map(), error: new Set(), gone: new Set() };
@@ -108,9 +120,17 @@ export function harness(over: Partial<Settings> = {}): Harness {
         gets.push({ ref, actingAgentId: o?.actingAgentId });
         if (fail.get) throw new Error('boom');
         if (companyId !== COMPANY) return null;
-        return [...issues.values()].find((i) => i.id === ref || i.identifier === ref) ?? null;
+        const i = [...issues.values()].find((x) => x.id === ref || x.identifier === ref);
+        if (!i || actingRefused(i, o)) return null;
+        if (privateIssues.has(i.id) && !o?.actingAgentId) return null;
+        return i;
       },
-      async comment(issueId, body, _c, o) { if (fail.comment) throw new Error('comment refused'); comments.push({ issueId, body, actingAgentId: o?.actingAgentId }); },
+      async comment(issueId, body, _c, o) {
+        if (fail.comment) throw new Error('comment refused');
+        const i = issues.get(issueId);
+        if (i && actingRefused(i, o)) throw new Error('Issue not found');
+        comments.push({ issueId, body, actingAgentId: o?.actingAgentId });
+      },
       async wake(issueId, _c, o) {
         if (fail.wake) throw new Error('Issue is not wakeable');
         // The host's idempotency key means the same key never queues a second run.
@@ -148,5 +168,5 @@ export function harness(over: Partial<Settings> = {}): Harness {
     uuid: () => `eeeeeeee-0000-4000-8000-${String(++u).padStart(12, '0')}`,
     log: { info: (m) => logs.push({ level: 'info', m }), warn: (m) => logs.push({ level: 'warn', m }), error: (m) => logs.push({ level: 'error', m }) },
   };
-  return { svc: new OrcaService(deps), store, clock, agents, issues, comments, wakes, gets, fail, cliCalls, logs, settings, orca, git };
+  return { svc: new OrcaService(deps), store, clock, agents, issues, comments, wakes, gets, privateIssues, goneAgents, fail, cliCalls, logs, settings, orca, git };
 }

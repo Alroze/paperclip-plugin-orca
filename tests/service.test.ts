@@ -153,6 +153,49 @@ describe('poll', () => {
     assert.equal(h.comments[0]!.actingAgentId, AGENT);
     assert.equal(h.wakes[0]!.actingAgentId, AGENT);
   });
+  test('after a reassignment an open task is still commented on and woken, without acting', async () => {
+    const h = harness();
+    await addSession(h);
+    h.issues.get(ISSUE)!.assigneeAgentId = OTHER_AGENT;
+    h.agents.list = [worker({ state: 'done' })];
+    await tick(h, 2);
+    assert.equal(h.comments.length, 1);
+    assert.equal(h.comments[0]!.actingAgentId, undefined);
+    assert.equal(h.wakes.length, 1);
+    assert.equal(h.wakes[0]!.actingAgentId, undefined);
+  });
+  test('after a reassignment a private task is skipped: no comment, no wake, watch finished with a note', async () => {
+    const h = harness();
+    await addSession(h);
+    h.privateIssues.add(ISSUE);
+    h.issues.get(ISSUE)!.assigneeAgentId = OTHER_AGENT;
+    h.agents.list = [worker({ state: 'done' })];
+    await tick(h, 2);
+    assert.equal(h.comments.length, 0);
+    assert.equal(h.wakes.length, 0);
+    assert.equal(h.store.rows[0]!.status, 'finished');
+    assert.equal(h.store.rows[0]!.outcome, 'issue_not_visible');
+    assert.ok(h.logs.some((l) => l.level === 'warn' && /reassigned and is private/.test(l.m)));
+  });
+  test('a private task still assigned to the registering agent fires as usual', async () => {
+    const h = harness();
+    await addSession(h);
+    h.privateIssues.add(ISSUE);
+    h.agents.list = [worker({ state: 'done' })];
+    await tick(h, 2);
+    assert.equal(h.comments.length, 1);
+    assert.equal(h.comments[0]!.actingAgentId, AGENT);
+    assert.equal(h.wakes[0]!.actingAgentId, AGENT);
+  });
+  test('a registering agent that is gone: an open task is read without acting', async () => {
+    const h = harness();
+    await addSession(h);
+    h.goneAgents.add(AGENT);
+    h.agents.list = [worker({ state: 'done' })];
+    await tick(h, 2);
+    assert.equal(h.comments.length, 1);
+    assert.equal(h.comments[0]!.actingAgentId, undefined);
+  });
   test('a waiting worker says it needs attention', async () => {
     const h = harness();
     await addSession(h);
@@ -252,7 +295,7 @@ describe('done and cancelled tasks', () => {
     h.fail.get = false;
     h.issues.clear();
     await tick(h);
-    assert.equal(h.store.rows[0]!.outcome, 'issue_missing');
+    assert.equal(h.store.rows[0]!.outcome, 'issue_not_visible');
     assert.equal(h.comments.length, 0);
   });
 });

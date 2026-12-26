@@ -3,6 +3,7 @@ import { evaluate, type Decision, type Outcome } from './detect.ts';
 import type { Settings } from './config.ts';
 import type { OrcaCli } from './cli.ts';
 import type { Git } from './git.ts';
+import { isActingAgentGone } from './acting.ts';
 import { Ops } from './ops.ts';
 import { UUID, inWorktree, type OrcaAgent } from './orca.ts';
 import type { Store, WatchRow } from './store.ts';
@@ -138,6 +139,24 @@ export class OrcaService {
     try { return await this.d.issues.get(ref, companyId); } catch { return null; }
   }
 
+  /**
+   * The task of a tracked row, read from background work. Paperclip lets a background call act only for the task's
+   * current assignee, so it acts for the agent that registered the row. After a reassignment (or if that agent is gone)
+   * the task is read without acting: an open task is still visible and is then commented on and woken as before; a
+   * private one is not, and null is returned so the caller skips it. Other lookup errors are thrown (retried next tick).
+   */
+  async rowIssue(w: { issueId: string; companyId: string; agentId: string }): Promise<{ issue: IssueInfo; acting?: ActingAgent } | null> {
+    const acting = { actingAgentId: w.agentId };
+    try {
+      const issue = await this.d.issues.get(w.issueId, w.companyId, acting);
+      if (issue) return { issue, acting };
+    } catch (e) {
+      if (!isActingAgentGone(e)) throw e;
+    }
+    const issue = await this.d.issues.get(w.issueId, w.companyId);
+    return issue ? { issue } : null;
+  }
+
   // ---- poller ------------------------------------------------------------------------------------------------------
 
   /** One tick: a single `orca agent list`, then each active watch. Returns a small summary for logs and tests. */
@@ -194,10 +213,12 @@ export class OrcaService {
     const { store, issues } = this.d;
     const now = this.d.now();
     // A transient lookup error throws here and the watch is retried next tick.
-    const issue = await issues.get(w.issueId, w.companyId, { actingAgentId: w.agentId });
+    const target = await this.rowIssue(w);
+    const issue = target?.issue ?? null;
     if (!issue || CLOSED.has(issue.status)) {
-      if (await store.close(w.id, 'finished', issue ? `issue_${issue.status}` : 'issue_missing', now, decision.progress.lastState)) {
-        this.d.log.info('watch closed quietly', { watchId: w.id, task: w.issueIdentifier, reason: issue ? issue.status : 'issue missing' });
+      if (await store.close(w.id, 'finished', issue ? `issue_${issue.status}` : 'issue_not_visible', now, decision.progress.lastState)) {
+        if (issue) this.d.log.info('watch closed quietly', { watchId: w.id, task: w.issueIdentifier, reason: issue.status });
+        else this.d.log.warn('watch closed without comment or wake-up: the task is gone, or it was reassigned and is private (not visible to the plugin)', { watchId: w.id, task: w.issueIdentifier, registeredBy: w.agentId });
         // The result is no longer needed; let the session close after the usual delay.
         await this.ops.onWatchEnded(w.id, decision.outcome === 'closed' || decision.outcome === 'expired' ? decision.outcome : 'finished');
       }
@@ -207,7 +228,7 @@ export class OrcaService {
     const status = decision.outcome === 'expired' ? 'expired' : 'finished';
     if (!(await store.close(w.id, status, decision.outcome, now, decision.progress.lastState))) return false;
     try {
-      await issues.comment(issue.id, this.body(w, decision, now), w.companyId, { actingAgentId: w.agentId });
+      await issues.comment(issue.id, this.body(w, decision, now), w.companyId, target!.acting);
     } catch (e) {
       await store.reopen(w.id);
       throw e;
@@ -215,7 +236,7 @@ export class OrcaService {
     await this.ops.onWatchEnded(w.id, decision.outcome);
     // Plugin-authored comments never wake anyone, so wake the assignee explicitly. The key makes a retry harmless.
     try {
-      const r = await issues.wake(issue.id, w.companyId, { reason: 'orca_worker_finished', idempotencyKey: `orca-watch:${w.id}:${decision.outcome}`, actingAgentId: w.agentId });
+      const r = await issues.wake(issue.id, w.companyId, { reason: 'orca_worker_finished', idempotencyKey: `orca-watch:${w.id}:${decision.outcome}`, ...target!.acting });
       this.d.log.info('watch fired', { watchId: w.id, task: w.issueIdentifier, outcome: decision.outcome, wakeQueued: r.queued });
     } catch (e) {
       this.d.log.warn('comment posted but the wake-up failed', { watchId: w.id, task: w.issueIdentifier, error: String(e instanceof Error ? e.message : e).slice(0, 200) });
