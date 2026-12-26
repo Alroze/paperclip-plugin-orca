@@ -49,8 +49,25 @@ export function eligibleReviewers(s: Settings, purpose: Role, implementers: Impl
 }
 
 /** Refusal text for a reviewer that is not eligible, naming exactly what to launch instead. */
+/** The configured fallback reviewer, if it is a listed model. */
+export function fallbackReviewer(s: Settings): ModelEntry | undefined {
+  return s.fallbackReviewer ? s.models.find((m) => entryKey(m) === s.fallbackReviewer) : undefined;
+}
+const isFallback = (s: Settings, agent: string, model: string): boolean => {
+  const f = fallbackReviewer(s);
+  return !!f && f.agent === agent && matches(f.model, model);
+};
+
+/** When the implementer's model is unknown, only the fallback reviewer may judge the work. */
+export function unknownImplementerCheck(s: Settings, agent: string, model: string, workerRef: string):
+  { ok: true; fallback: string } | { ok: false; error: string } {
+  const f = fallbackReviewer(s);
+  if (f && isFallback(s, agent, model)) return { ok: true, fallback: `the model of worker ${workerRef} is unknown, so the fallback reviewer ${f.model} was used` };
+  return { ok: false, error: `Cannot check independence: the model of worker ${workerRef} is unknown (it was only watched). ${f ? `Launch the fallback reviewer instead: agent ${f.agent}, model ${f.model}.` : 'No fallback reviewer is set in the Orca settings.'}` };
+}
+
 export function independenceCheck(s: Settings, purpose: Role, agent: string, model: string, implementers: Implementer[], taskLabel: string):
-  { ok: true } | { ok: false; error: string } {
+  { ok: true; fallback?: string } | { ok: false; error: string } {
   if (!implementers.length) return { ok: true };
   const entry = entriesFor(s, agent, model)[0];
   const clash = implementers.find((i) => mkey(i.agent, i.model) === mkey(agent, model) || (entry && i.provider === entry.provider));
@@ -58,6 +75,20 @@ export function independenceCheck(s: Settings, purpose: Role, agent: string, mod
   const list = eligible.map((m) => `${m.model} (${m.agent})`).join(', ');
   const allowedNow = !clash && eligible.some((m) => matches(m.model, model) && m.agent === agent);
   if (allowedNow) return { ok: true };
+  // No listed model is independent of every implementer: the fallback reviewer may judge it, unless it wrote part of the work itself.
+  // "Independent" here ignores the review rules: a narrow rule is a settings problem, not a reason for the fallback.
+  const banned = new Set(implementers.map((i) => i.provider));
+  const anyIndependent = s.models.some((m) => rolesOf(s, m).includes(purpose) && !banned.has(m.provider));
+  const f = fallbackReviewer(s);
+  if (!eligible.length && !anyIndependent && f) {
+    const sameModel = implementers.find((i) => i.agent === f.agent && matches(f.model, i.model));
+    if (isFallback(s, agent, model) && !sameModel) {
+      return { ok: true, fallback: `no listed ${purpose} model is independent of ${implementers.map((i) => describe(s, i)).join(', ')}, so the fallback reviewer ${f.model} was used` };
+    }
+    if (!sameModel) {
+      return { ok: false, error: `Refused: no listed ${purpose} model is independent of ${implementers.map((i) => describe(s, i)).join(', ')}, which implemented ${taskLabel}. Launch the fallback reviewer instead: agent ${f.agent}, model ${f.model}.` };
+    }
+  }
   const what = purpose === 'review' ? 'review' : purpose === 'qa' ? 'QA' : 'security-review';
   const impls = implementers.map((i) => describe(s, i)).join(', ');
   const why = clash

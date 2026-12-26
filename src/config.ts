@@ -40,6 +40,9 @@ export interface Settings {
   providers: Provider[];
   models: ModelEntry[];
   reviewRules: ReviewRule[];
+  /** `agent:model` allowed to review, QA or security-check when no listed model is independent of every implementer,
+   *  or when the implementer's model is unknown. Never used for its own exact model. Empty: no fallback. */
+  fallbackReviewer: string;
   autoCloseSessions: boolean;
   closeAfterHours: number;
   autoRemoveMergedWorktrees: boolean;
@@ -113,6 +116,7 @@ export const DEFAULTS: Settings = {
     { implementer: 'anthropic', reviewers: [CODEX] },
     { implementer: 'any', reviewers: [SONNET, CODEX] },
   ],
+  fallbackReviewer: SONNET,
   autoCloseSessions: true,
   closeAfterHours: 2,
   autoRemoveMergedWorktrees: true,
@@ -202,6 +206,7 @@ export function parseSettings(raw: unknown): Settings {
     providers: parseProviders(r.providers) ?? legacy?.providers ?? DEFAULTS.providers,
     models: parseModels(r.models) ?? legacy?.models ?? DEFAULTS.models,
     reviewRules: parseReviewRules(r.reviewRules) ?? DEFAULTS.reviewRules,
+    fallbackReviewer: typeof r.fallbackReviewer === 'string' ? r.fallbackReviewer.trim() : DEFAULTS.fallbackReviewer,
     autoCloseSessions: bool(r.autoCloseSessions, DEFAULTS.autoCloseSessions),
     closeAfterHours: int(r.closeAfterHours, DEFAULTS.closeAfterHours, 1, 720),
     autoRemoveMergedWorktrees: bool(r.autoRemoveMergedWorktrees, DEFAULTS.autoRemoveMergedWorktrees),
@@ -255,6 +260,11 @@ export function validateSettings(s: Settings): string[] {
       else if (implProvider && e.provider === implProvider) errors.push(`Review rule for ${label}: ${e.model} has the same provider (${providerOf(s, e.provider)?.name ?? e.provider}), so it cannot review that work.`);
       if (!rolesOf(s, e).includes('review')) errors.push(`Review rule for ${label}: ${e.model} does not have the review role.`);
     }
+  }
+  if (s.fallbackReviewer) {
+    const e = byKey.get(s.fallbackReviewer);
+    if (!e) errors.push(`Fallback reviewer "${s.fallbackReviewer}" is not a listed model.`);
+    else if (!rolesOf(s, e).includes('review')) errors.push(`Fallback reviewer ${e.model} does not have the review role.`);
   }
   return errors;
 }

@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.4.0",
+  "version": "0.4.1",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -512,6 +512,11 @@
             }
           }
         }
+      },
+      "fallbackReviewer": {
+        "type": "string",
+        "title": "Fallback reviewer when no listed model is independent (agent:model, empty for none)",
+        "default": "claude:claude-sonnet-5-6"
       },
       "opencodeConfigPath": {
         "type": "string",

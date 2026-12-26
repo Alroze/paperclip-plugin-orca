@@ -29,7 +29,7 @@ export async function saveSettings(companyId: string, s: Settings): Promise<void
   const next: Json = { ...current };
   for (const k of ['modelRules', 'sensitiveAllowedModels', 'sensitiveDeniedModels']) delete next[k];
   Object.assign(next, {
-    providers: s.providers, models: s.models, reviewRules: s.reviewRules,
+    providers: s.providers, models: s.models, reviewRules: s.reviewRules, fallbackReviewer: s.fallbackReviewer,
     autoCloseSessions: s.autoCloseSessions, closeAfterHours: s.closeAfterHours, autoRemoveMergedWorktrees: s.autoRemoveMergedWorktrees,
     autoCloseUntrackedSessions: s.autoCloseUntrackedSessions, untrackedCloseAfterHours: s.untrackedCloseAfterHours, untrackedCloseBatch: s.untrackedCloseBatch,
     workspaceRoots: s.workspaceRoots, keepSessionPatterns: s.keepSessionPatterns,

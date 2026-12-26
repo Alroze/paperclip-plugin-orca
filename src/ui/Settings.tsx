@@ -181,6 +181,15 @@ function RulesCard({ s, set }: { s: Draft; set: (f: (d: Draft) => Draft) => void
         </div>
       ))}
       <div className="row"><button type="button" className="btn" onClick={() => set((d) => ({ ...d, reviewRules: [...d.reviewRules, { implementer: 'any', reviewers: [] }] }))}>Add rule</button></div>
+      <h3>Fallback reviewer</h3>
+      <p className="hint">Used only when no listed model is independent of everyone who worked on the change (for example Anthropic and OpenAI both implemented it), or when the implementer's model is unknown. It never reviews work done by its own model. The launch record says the fallback was used.</p>
+      <label className="row">Fallback reviewer{' '}
+        <select value={s.fallbackReviewer} aria-label="Fallback reviewer" onChange={(e) => set((d) => ({ ...d, fallbackReviewer: e.target.value }))}>
+          <option value="">None (refuse the review)</option>
+          {s.fallbackReviewer && !s.models.some((m) => entryKey(m) === s.fallbackReviewer) && <option value={s.fallbackReviewer}>{s.fallbackReviewer} (not listed)</option>}
+          {s.models.filter((m) => rolesOf(s, m).includes('review')).map((m) => <option key={entryKey(m)} value={entryKey(m)}>{label(entryKey(m))}</option>)}
+        </select>
+      </label>
     </section>
   );
 }

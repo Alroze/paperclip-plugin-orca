@@ -3,7 +3,7 @@
 import type { OrcaCli, TerminalRow } from './cli.ts';
 import type { Settings } from './config.ts';
 import { entriesFor, guessProvider, providerOf, type Role, type Settings as Cfg } from './config.ts';
-import { checkLaunch, independenceCheck, needsNoSensitiveLine, NO_SENSITIVE_LINE, ruleKey, type Implementer } from './policy.ts';
+import { checkLaunch, independenceCheck, needsNoSensitiveLine, NO_SENSITIVE_LINE, ruleKey, unknownImplementerCheck, type Implementer } from './policy.ts';
 import { worktreePath, type OrcaAgent } from './orca.ts';
 import type { OrcaService, RunCtx, ToolOut, IssueInfo } from './service.ts';
 import type { WorkerRow, WorktreeRow } from './store.ts';
@@ -133,11 +133,18 @@ export class Ops {
       const found = await this.implementers(s, run.companyId, purpose as Role, str(p.reviews), t.issue, tree.path);
       if ('error' in found) return fail(found.error);
       reviewed = found.reviewed;
-      const verdict = independenceCheck(s, purpose as Role, agent, model, found.implementers, found.label);
-      if (!verdict.ok) return fail(verdict.error);
-      independence = found.implementers.length
-        ? `checked against ${found.implementers.map((i) => i.label).join(', ')}`
-        : `no implementing worker is known for ${found.label}, so independence could not be checked`;
+      if (found.unknownModel) {
+        const verdict = unknownImplementerCheck(s, agent, model, found.unknownModel);
+        if (!verdict.ok) return fail(verdict.error);
+        independence = verdict.fallback;
+      } else {
+        const verdict = independenceCheck(s, purpose as Role, agent, model, found.implementers, found.label);
+        if (!verdict.ok) return fail(verdict.error);
+        independence = verdict.fallback
+          ?? (found.implementers.length
+            ? `checked against ${found.implementers.map((i) => i.label).join(', ')}`
+            : `no implementing worker is known for ${found.label}, so independence could not be checked`);
+      }
     }
 
     const open = await this.d.store.listWorkers(run.companyId, { open: true });
@@ -200,7 +207,7 @@ export class Ops {
 
   /** Whoever implemented the work a reviewer, QA or security worker will judge. */
   private async implementers(s: Cfg, companyId: string, purpose: Role, ref: string, issue: IssueInfo, treePath: string):
-    Promise<{ implementers: Implementer[]; reviewed: WorkerRow | null; label: string } | { error: string }> {
+    Promise<{ implementers: Implementer[]; reviewed: WorkerRow | null; label: string; unknownModel?: string } | { error: string }> {
     const all = await this.d.store.listWorkers(companyId);
     const toImpl = (w: WorkerRow): Implementer | null => {
       if (!w.agentKind || !w.model) return null;
@@ -213,7 +220,7 @@ export class Ops {
       const w = await this.findWorker(companyId, ref, false);
       if (!w) return { error: 'reviews must name a worker the plugin launched or watched in your company (worker id, session id or terminal handle).' };
       const i = toImpl(w);
-      if (!i) return { error: `Cannot check independence: the model of worker ${w.sessionId ?? w.id} is unknown (it was only watched). Review work from a worker launched with orca_worker_launch.` };
+      if (!i) return { implementers: [], reviewed: w, label: w.issueIdentifier, unknownModel: w.sessionId ?? w.id };
       return { implementers: [i], reviewed: w, label: w.issueIdentifier };
     }
     // QA and security judge the whole task: every implementing worker on it and on tasks sharing its worktree.

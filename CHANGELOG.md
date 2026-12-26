@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Fallback reviewer (setting `fallbackReviewer`, default `claude:claude-sonnet-5-6`, chosen under "Who reviews what"). It may review, QA or security-check work only when no listed model with that role is independent of every implementer (for example Anthropic, OpenAI and local Qwen all worked on it), or when the implementer's model is unknown because the session was only watched. It never judges work its own model did. The launch result and task comment say the fallback was used and why; any other model is refused with the fallback named.
+
 ## 0.4.0
 
 - Works on private tasks the calling agent can see. Needs the Paperclip build that lets a plugin act for an agent (feat/plugin-agent-issue-privacy): inside an agent's tool call Paperclip uses that agent's visibility, and the poll job names the agent that registered the watch or worker (`actingAgentId`) when it reads, comments on and wakes a task. Paperclip accepts that only while the agent is still the task's assignee. Older Paperclip builds ignore the option, so private tasks stay out of reach there.

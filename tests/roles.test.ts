@@ -130,10 +130,42 @@ describe('independence in orca_worker_launch', () => {
     const h = noAgents(harness());
     assert.match((await h.svc.ops.launch(args({ ...CODEX, purpose: 'review' }), RUN)).error!, /needs reviews/);
     assert.match((await h.svc.ops.launch(args({ ...CODEX, purpose: 'review', reviews: 'nope' }), RUN)).error!, /must name a worker/);
-    // A watched worker has no model: independence cannot be checked, so a review is refused.
+    // A watched worker has no model: independence cannot be checked, so only the fallback reviewer may review it.
     h.agents.list = [];
     await h.svc.add({ task: 'ALR-123', session: '3567d36c-fb37-48de-9cb8-be66e50195c2', verify: 'v' }, RUN);
-    assert.match((await h.svc.ops.launch(args({ ...CODEX, purpose: 'review', reviews: '3567d36c-fb37-48de-9cb8-be66e50195c2' }), RUN)).error!, /model of worker .* is unknown/);
+    const codex = (await h.svc.ops.launch(args({ ...CODEX, purpose: 'review', reviews: '3567d36c-fb37-48de-9cb8-be66e50195c2' }), RUN)).error!;
+    assert.match(codex, /model of worker .* is unknown/);
+    assert.match(codex, /Launch the fallback reviewer instead: agent claude, model claude-sonnet-5-6/);
+    assert.equal((await h.svc.ops.launch(args({ ...SONNET, purpose: 'review', reviews: '3567d36c-fb37-48de-9cb8-be66e50195c2' }), RUN)).error, undefined);
+    assert.match(h.comments.at(-1)!.body, /model of worker 3567d36c-fb37-48de-9cb8-be66e50195c2 is unknown, so the fallback reviewer claude-sonnet-5-6 was used/);
+  });
+  test('with no fallback reviewer set, a watched worker cannot be reviewed', async () => {
+    const h = noAgents(harness({ fallbackReviewer: '' }));
+    await h.svc.add({ task: 'ALR-123', session: '3567d36c-fb37-48de-9cb8-be66e50195c2', verify: 'v' }, RUN);
+    assert.match((await h.svc.ops.launch(args({ ...SONNET, purpose: 'review', reviews: '3567d36c-fb37-48de-9cb8-be66e50195c2' }), RUN)).error!, /No fallback reviewer is set/);
+  });
+  test('fallback reviewer: used only when no listed model is independent of every implementer', async () => {
+    const h = noAgents(harness());
+    await impl(h);              // Anthropic
+    await impl(h, CODEX);       // OpenAI
+    // strata-qwen4 (local) is still independent, so the fallback is not used.
+    assert.match((await h.svc.ops.launch(args({ ...SONNET, purpose: 'qa' }), RUN)).error!, /shares its provider/);
+    await impl(h, STRATA);      // local: now nobody listed is independent
+    const c = (await h.svc.ops.launch(args({ ...CODEX, purpose: 'qa' }), RUN)).error!;
+    assert.match(c, /Launch the fallback reviewer instead: agent claude, model claude-sonnet-5-6/);
+    assert.equal((await h.svc.ops.launch(args({ ...SONNET, purpose: 'qa' }), RUN)).error, undefined);
+    assert.match(h.comments.at(-1)!.body, /no listed qa model is independent of .*so the fallback reviewer claude-sonnet-5-6 was used/);
+  });
+  test('the fallback reviewer never judges work its own model did', async () => {
+    const h = noAgents(harness({ fallbackReviewer: 'codex:codex-smart' }));
+    await impl(h); await impl(h, CODEX); await impl(h, STRATA);
+    assert.match((await h.svc.ops.launch(args({ ...CODEX, purpose: 'qa' }), RUN)).error!, /shares its model/);
+  });
+  test('settings: the fallback reviewer must be listed and have the review role', () => {
+    assert.match(validateSettings({ ...DEFAULTS, fallbackReviewer: 'claude:nope' }).join(' '), /not a listed model/);
+    assert.match(validateSettings({ ...DEFAULTS, fallbackReviewer: 'claude:claude-haiku-5-5' }).join(' '), /does not have the review role/);
+    assert.equal(parseSettings({}).fallbackReviewer, 'claude:claude-sonnet-5-6');
+    assert.equal(parseSettings({ fallbackReviewer: '' }).fallbackReviewer, '');
   });
   for (const purpose of ['qa', 'security']) {
     test(`${purpose}: refused for the implementer's provider, allowed for another, message lists who can`, async () => {
