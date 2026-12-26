@@ -1,32 +1,71 @@
-// Launch rules from settings: model allowlist per agent kind, the sensitive-data rule and lane caps. Pure.
-import type { ModelRule, Settings } from './config.ts';
+// Launch rules from settings: roles, the sensitive-data rule, lane caps and the independence principle. Pure.
+import { entriesFor, entryKey, matches, mkey, providerOf, rolesOf, type ModelEntry, type Role, type Settings } from './config.ts';
 
-export const matches = (pattern: string, model: string): boolean =>
-  pattern.endsWith('*') ? model.startsWith(pattern.slice(0, -1)) : pattern === model;
+export type LaunchCheck = { ok: true; entry: ModelEntry } | { ok: false; error: string };
+export const PURPOSES: Role[] = ['implement', 'review', 'qa', 'security'];
 
-export type LaunchCheck = { ok: true; rule: ModelRule } | { ok: false; error: string };
-
-/** The allowlist and the data rule. Lane caps need live counts, so they are checked separately (capReached). */
-export function checkLaunch(s: Settings, agent: string, model: string, data: string): LaunchCheck {
+/** The model must be listed, have the role, and (for sensitive data) never be marked `never`. Lane caps need live counts (ops). */
+export function checkLaunch(s: Settings, agent: string, model: string, data: string, purpose: string = 'implement'): LaunchCheck {
   if (data !== 'code' && data !== 'sensitive') return { ok: false, error: 'data must be "code" or "sensitive". Use "sensitive" for anything touching statements, personal data, PII or secrets.' };
-  // The data rule comes first so a refusal names the real reason.
-  if (data === 'sensitive') {
-    if (s.sensitiveDeniedModels.some((p) => matches(p, model))) {
-      return { ok: false, error: `Refused: ${model} must never receive sensitive data (statements, personal data, PII, secrets). Use one of: ${s.sensitiveAllowedModels.join(', ')}.` };
-    }
-    if (!s.sensitiveAllowedModels.some((p) => matches(p, model))) {
-      return { ok: false, error: `Refused: ${model} is not approved for sensitive data. Allowed: ${s.sensitiveAllowedModels.join(', ')}.` };
-    }
+  if (!PURPOSES.includes(purpose as Role)) return { ok: false, error: `purpose must be one of ${PURPOSES.join(', ')}.` };
+  const entries = entriesFor(s, agent, model);
+  // The data rule comes first so a refusal names the real reason. Any matching entry that says never wins.
+  if (data === 'sensitive' && entries.some((e) => e.sensitive === 'never')) {
+    const ok = s.models.filter((e) => e.sensitive === 'allowed').map((e) => e.model);
+    return { ok: false, error: `Refused: ${model} must never receive sensitive data (statements, personal data, PII, secrets). Use one of: ${ok.join(', ')}.` };
   }
-  const forAgent = s.modelRules.filter((r) => r.agent === agent);
-  if (!forAgent.length) return { ok: false, error: `Agent "${agent}" is not allowed. Allowed agents: ${[...new Set(s.modelRules.map((r) => r.agent))].join(', ')}.` };
-  const rule = forAgent.find((r) => matches(r.model, model));
-  if (!rule) return { ok: false, error: `Model ${model} is not allowed for ${agent}. Allowed: ${forAgent.map((r) => r.model).join(', ')}.` };
-  return { ok: true, rule };
+  if (!s.models.some((m) => m.agent === agent)) return { ok: false, error: `Agent "${agent}" is not allowed. Allowed agents: ${[...new Set(s.models.map((m) => m.agent))].join(', ')}.` };
+  const entry = entries[0];
+  if (!entry) return { ok: false, error: `Model ${model} is not allowed for ${agent}. Allowed: ${s.models.filter((m) => m.agent === agent).map((m) => m.model).join(', ')}.` };
+  if (!rolesOf(s, entry).includes(purpose as Role)) {
+    const who = s.models.filter((m) => rolesOf(s, m).includes(purpose as Role)).map((m) => m.model);
+    return { ok: false, error: `${model} does not have the ${purpose} role. Models with it: ${who.join(', ') || 'none'}.` };
+  }
+  return { ok: true, entry };
 }
 
-export const ruleKey = (r: ModelRule): string => `${r.agent}:${r.model}`;
+export const ruleKey = (e: ModelEntry): string => entryKey(e);
 
-/** Standard line every brief for a model that must not see sensitive data carries (company policy). */
+export interface Implementer { agent: string; model: string; provider: string; label: string }
+
+const describe = (s: Settings, i: { model: string; provider: string }) => `${i.model} (${providerOf(s, i.provider)?.name ?? i.provider})`;
+
+/** Models that may work as reviewer, QA or security worker for these implementers, in preference order. Never the same model or provider as any implementer. */
+export function eligibleReviewers(s: Settings, purpose: Role, implementers: Implementer[]): ModelEntry[] {
+  const bannedProviders = new Set(implementers.map((i) => i.provider));
+  const bannedModels = new Set(implementers.map((i) => mkey(i.agent, i.model)));
+  let pool: ModelEntry[];
+  if (purpose === 'review' && implementers.length) {
+    // The most specific rule that matches the (single) implementer: its model, then its provider, then `any`.
+    const i = implementers[0]!;
+    const rule = s.reviewRules.find((r) => r.implementer === mkey(i.agent, i.model))
+      ?? s.reviewRules.find((r) => r.implementer === i.provider)
+      ?? s.reviewRules.find((r) => r.implementer === 'any');
+    pool = rule ? rule.reviewers.map((k) => s.models.find((m) => entryKey(m) === k)).filter((m): m is ModelEntry => !!m) : [];
+  } else {
+    pool = s.models;
+  }
+  return pool.filter((m) => rolesOf(s, m).includes(purpose) && !bannedProviders.has(m.provider) && !bannedModels.has(entryKey(m)));
+}
+
+/** Refusal text for a reviewer that is not eligible, naming exactly what to launch instead. */
+export function independenceCheck(s: Settings, purpose: Role, agent: string, model: string, implementers: Implementer[], taskLabel: string):
+  { ok: true } | { ok: false; error: string } {
+  if (!implementers.length) return { ok: true };
+  const entry = entriesFor(s, agent, model)[0];
+  const clash = implementers.find((i) => mkey(i.agent, i.model) === mkey(agent, model) || (entry && i.provider === entry.provider));
+  const eligible = eligibleReviewers(s, purpose, implementers);
+  const list = eligible.map((m) => `${m.model} (${m.agent})`).join(', ');
+  const allowedNow = !clash && eligible.some((m) => matches(m.model, model) && m.agent === agent);
+  if (allowedNow) return { ok: true };
+  const what = purpose === 'review' ? 'review' : purpose === 'qa' ? 'QA' : 'security-review';
+  const impls = implementers.map((i) => describe(s, i)).join(', ');
+  const why = clash
+    ? `${model} shares ${clash.model === model ? 'its model' : 'its provider'} with ${describe(s, clash)}, which implemented ${taskLabel}; a reviewer never shares the model or provider of the work.`
+    : `${model} is not an allowed ${purpose} reviewer for work by ${impls}.`;
+  return { ok: false, error: `Refused: ${why} Allowed ${purpose} models for ${taskLabel} (preferred first): ${list || 'none, add a model with the ' + purpose + ' role from a different provider'}.` };
+}
+
 export const NO_SENSITIVE_LINE = "Don't open statement files, fixtures or personal data. If the task needs them, stop and report to me.";
-export const needsNoSensitiveLine = (s: Settings, model: string): boolean => s.sensitiveDeniedModels.some((p) => matches(p, model));
+/** Models never approved for sensitive data get the standard no-statements line in their brief. */
+export const needsNoSensitiveLine = (s: Settings, agent: string, model: string): boolean => entriesFor(s, agent, model).some((e) => e.sensitive === 'never');

@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -16,10 +16,12 @@
     "issues.wakeup",
     "database.namespace.read",
     "database.namespace.write",
-    "database.namespace.migrate"
+    "database.namespace.migrate",
+    "instance.settings.register"
   ],
   "entrypoints": {
-    "worker": "./dist/worker.js"
+    "worker": "./dist/worker.js",
+    "ui": "./dist/ui"
   },
   "database": {
     "namespaceSlug": "orca_watch",
@@ -133,7 +135,7 @@
     {
       "name": "orca_worker_launch",
       "displayName": "Launch an Orca worker",
-      "description": "Launch a Claude, Codex or OpenCode worker in a worktree for your task, register its watch and record it on the task. Enforces the data rule (sensitive work never goes to nvidia-free or at-developer models), the model allowlist and lane caps. Only the task's assignee. Then set your 4-hour backstop monitor and end the run.",
+      "description": "Launch a Claude, Codex or OpenCode worker in a worktree for your task, register its watch and record it on the task. Enforces the data rule (sensitive work never goes to models marked never-sensitive), the model's roles and lane cap, and independence: a review, QA or security worker never shares the model or provider of the work it judges. Only the task's assignee. Then set your 4-hour backstop monitor and end the run.",
       "parametersSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -183,6 +185,20 @@
           "verify": {
             "type": "string",
             "description": "What to check when the worker finishes."
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "implement",
+              "review",
+              "qa",
+              "security"
+            ],
+            "description": "What the worker is for (default implement). The model must have this role."
+          },
+          "reviews": {
+            "type": "string",
+            "description": "For review: worker id or session of the work being reviewed. For qa or security: a task identifier or worker id (default: this task)."
           }
         }
       }
@@ -324,7 +340,7 @@
       "modelRules": {
         "type": "array",
         "title": "Allowed workers and lane caps",
-        "description": "Launch allowlist per agent kind. model may end in *. maxConcurrent caps running workers of that model company-wide.",
+        "description": "Launch allowlist per agent kind. model may end in *. maxConcurrent caps running workers of that model company-wide. Legacy (before 0.3.0): migrated on read, replaced by providers and models.",
         "items": {
           "type": "object",
           "additionalProperties": false,
@@ -344,40 +360,7 @@
               "minimum": 1
             }
           }
-        },
-        "default": [
-          {
-            "agent": "claude",
-            "model": "claude-opus-5-6"
-          },
-          {
-            "agent": "claude",
-            "model": "claude-sonnet-5-6"
-          },
-          {
-            "agent": "claude",
-            "model": "claude-haiku-5-5"
-          },
-          {
-            "agent": "codex",
-            "model": "codex-smart"
-          },
-          {
-            "agent": "opencode",
-            "model": "omniroute/nvidia-free",
-            "maxConcurrent": 3
-          },
-          {
-            "agent": "opencode",
-            "model": "omniroute/at-developer-light",
-            "maxConcurrent": 2
-          },
-          {
-            "agent": "opencode",
-            "model": "omniroute/strata-qwen4",
-            "maxConcurrent": 1
-          }
-        ]
+        }
       },
       "sensitiveAllowedModels": {
         "type": "array",
@@ -385,12 +368,7 @@
         "items": {
           "type": "string"
         },
-        "default": [
-          "claude-*",
-          "codex-*",
-          "gpt-*",
-          "omniroute/strata-qwen4"
-        ]
+        "description": "Legacy (before 0.3.0): migrated on read, replaced by providers and models."
       },
       "sensitiveDeniedModels": {
         "type": "array",
@@ -398,11 +376,7 @@
         "items": {
           "type": "string"
         },
-        "default": [
-          "omniroute/nvidia-free",
-          "omniroute/at-developer",
-          "omniroute/at-developer-light"
-        ]
+        "description": "Legacy (before 0.3.0): migrated on read, replaced by providers and models."
       },
       "autoCloseSessions": {
         "type": "boolean",
@@ -428,7 +402,139 @@
         "additionalProperties": {
           "type": "string"
         }
+      },
+      "providers": {
+        "type": "array",
+        "title": "Providers and their default roles",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "roles"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "roles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "implement",
+                  "review",
+                  "qa",
+                  "security"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "models": {
+        "type": "array",
+        "title": "Models, caps, roles and sensitive-data rule",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "agent",
+            "model",
+            "provider"
+          ],
+          "properties": {
+            "agent": {
+              "type": "string",
+              "enum": [
+                "claude",
+                "codex",
+                "opencode"
+              ]
+            },
+            "model": {
+              "type": "string"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "maxConcurrent": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "roles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "implement",
+                  "review",
+                  "qa",
+                  "security"
+                ]
+              }
+            },
+            "sensitive": {
+              "type": "string",
+              "enum": [
+                "allowed",
+                "never"
+              ]
+            }
+          }
+        }
+      },
+      "reviewRules": {
+        "type": "array",
+        "title": "Who reviews what",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "implementer",
+            "reviewers"
+          ],
+          "properties": {
+            "implementer": {
+              "type": "string"
+            },
+            "reviewers": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "opencodeConfigPath": {
+        "type": "string",
+        "title": "OpenCode config file the model catalog reads (default: <home>/.config/opencode/opencode.json)"
+      },
+      "codexConfigPath": {
+        "type": "string",
+        "title": "Codex config file the model catalog reads (default: <home>/.orca/codex/config.toml)"
       }
     }
+  },
+  "ui": {
+    "slots": [
+      {
+        "type": "settingsPage",
+        "id": "orca-instance",
+        "displayName": "Orca bridge",
+        "exportName": "OrcaInstanceSettings"
+      },
+      {
+        "type": "companySettingsPage",
+        "id": "orca-settings",
+        "displayName": "Orca bridge",
+        "exportName": "OrcaSettings",
+        "routePath": "orca"
+      }
+    ]
   }
 }

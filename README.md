@@ -34,7 +34,7 @@ All company-scoped; the caller must be the task's current assignee unless noted.
 | Tool | Parameters | What it does |
 | --- | --- | --- |
 | `orca_worktree_create` | `task`, `repo`, `name`, `base?` | `worktree create --repo name:<repo> --name <name> --no-parent [--base-branch]`; records the worktree for the task; reuses an open one of the same name. |
-| `orca_worker_launch` | `task`, `worktree`, `agent`, `model`, `brief`, `data` (`code`/`sensitive`), `verify` | Checks the data rule, model allowlist and lane cap, then `agent launch --surface terminal --environment local --worktree path:<p>`, registers a worktree watch, and posts one "Orca worker launched" comment on the task. Returns the terminal handle, watch id and the session id once the worker has reported (usually within seconds). |
+| `orca_worker_launch` | `task`, `worktree`, `agent`, `model`, `brief`, `data` (`code`/`sensitive`), `verify`, `purpose?`, `reviews?` | Checks the data rule, model allowlist and lane cap, then `agent launch --surface terminal --environment local --worktree path:<p>`, registers a worktree watch, and posts one "Orca worker launched" comment on the task. Returns the terminal handle, watch id and the session id once the worker has reported (usually within seconds). |
 | `orca_worker_read` | `session` | Latest result (`agent read`, falling back to `agent show` for OpenCode), bounded to 6000 characters; marks the worker collected. Any agent in the company, for sessions the plugin launched or watched. |
 | `orca_worker_send` | `session`, `message`, `verify` | Follow-up work for a finished worker (`orchestration send --type dispatch` to its terminal handle; `agent send` for chats), re-registers its watch. Refused while it is working. |
 | `orca_worker_close` | `session` | `terminal close --terminal <handle> --tab`. Refused while it is working. The worktree stays. |
@@ -43,9 +43,24 @@ All company-scoped; the caller must be the task's current assignee unless noted.
 
 `orca_watch_add` also tracks the worker it watches, so cleanup covers watched sessions as well as launched ones.
 
-### Data rule and lanes
+### Providers, roles, caps and independence (0.3.0)
 
-`data: "sensitive"` (statements, personal data, PII, secrets) is refused for any model matching `sensitiveDeniedModels` (default `omniroute/nvidia-free`, `omniroute/at-developer`, `omniroute/at-developer-light`) and for any model not matching `sensitiveAllowedModels` (default `claude-*`, `codex-*`, `gpt-*`, `omniroute/strata-qwen4`). The deny list wins. `modelRules` is the allowlist per agent kind and carries the lane caps (default: nvidia-free 3, at-developer-light 2, strata-qwen4 1, company-wide; Claude and Codex uncapped). Only launched workers that are still working (or have not reported yet and are under 10 minutes old) count. Briefs for denied-list models get the standard "Don't open statement files, fixtures or personal data" line appended.
+Each model has an Orca **agent kind** (`claude`, `codex`, `opencode`: how it is launched) and a **provider** (the vendor: Anthropic, OpenAI, NVIDIA, Zhipu GLM, Local Qwen; changeable per model). Roles (`implement`, `review`, `qa`, `security`) are set per provider and can be overridden per model. `orca_worker_launch` takes `purpose` (default `implement`) and is refused unless the model has that role.
+
+- **Data rule:** `data: "sensitive"` is refused for any model marked `sensitive: "never"` (default: `omniroute/nvidia-free`, `at-developer`, `at-developer-light`), whatever else is set. Briefs for those models get the standard "Don't open statement files, fixtures or personal data" line.
+- **Lane caps:** `maxConcurrent` per model, company-wide, counting only plugin-launched workers that are still working (or not yet reported and under 10 minutes old). Defaults: nvidia-free 3, at-developer-light 2, strata-qwen4 1.
+- **Independence, enforced in code:** a reviewer never shares the model or the provider of the work it judges.
+  - `purpose: "review"` needs `reviews` (worker id, session or terminal handle); the reviewed worker's model and provider are the implementer.
+  - `purpose: "qa"` or `"security"` judge the whole task: `reviews` is a task identifier or worker id (default: the launching task). Every plugin-tracked implementing worker on that task, and on tasks sharing the worktree, counts. If none is known the launch is allowed and the result and comment say so.
+  - Review rules ("work by X is reviewed by A, then B") narrow the allowed reviewers further, most specific first (model, then provider, then any work). A rule listing a same-provider reviewer is skipped at launch; the settings page and `onValidateConfig` reject it.
+  - A refusal names the implementers and lists the allowed models in preference order, so the agent can retry once with the right one.
+- Workers launched before 0.3.0 (no purpose) count as implementers.
+
+### Settings page
+
+Company settings, "Orca bridge" (`/company/settings/orca`). Top to bottom: a save bar (Discard, Reset to defaults, Save; Save is disabled while there are errors, listed in a red box); **Providers, models and roles**, a matrix with a row per provider (name, default role checkboxes, Add model) and its models nested below (model dropdown filled from the catalog or "Other (type it)", launcher dropdown, provider dropdown, role checkboxes greyed when inherited, max at once, sensitive data Allowed/Never, move up/down, remove); **Who reviews what**, one box per rule with a "work done by" dropdown (any work, a provider, a model) and an ordered reviewer list (preferred first, then fallbacks); **Cleanup** toggles. Saving writes the plugin config through Paperclip's own API with your session and leaves the other keys alone.
+
+The model catalog is discovered from read-only files: OpenCode models from `providers.<name>.models` in `~/.config/opencode/opencode.json` (as `<name>/<id>`; model names such as "GLM-5.3" hint the provider), Codex models from the `model` and `review_model` lines of `~/.orca/codex/config.toml`, Claude models from a built-in list, plus every model already in the settings. Paths come from `orcaHome` or `opencodeConfigPath` / `codexConfigPath`.
 
 ### Automatic cleanup (in the minute job)
 
@@ -62,9 +77,8 @@ All company-scoped; the caller must be the task's current assignee unless noted.
 | `finishedAfterChecks` | 2 |
 | `expiryHours` | 24 |
 | `cliFailureAlertAfter` | 5 |
-| `modelRules` | `[{agent, model, maxConcurrent?}]`: claude opus-5-6 / sonnet-5-6 / haiku-5-5, codex-smart, opencode nvidia-free (3), at-developer-light (2), strata-qwen4 (1) |
-| `sensitiveAllowedModels` | `claude-*`, `codex-*`, `gpt-*`, `omniroute/strata-qwen4` |
-| `sensitiveDeniedModels` | `omniroute/nvidia-free`, `omniroute/at-developer`, `omniroute/at-developer-light` |
+| `providers`, `models`, `reviewRules` | Edited on the settings page (defaults follow the company model-lane policy). Old `modelRules` / `sensitiveAllowedModels` / `sensitiveDeniedModels` are migrated on read. |
+| `opencodeConfigPath`, `codexConfigPath` | Catalog sources; default under `orcaHome` |
 | `autoCloseSessions` | true |
 | `closeAfterHours` | 2 |
 | `autoRemoveMergedWorktrees` | true |
@@ -88,4 +102,4 @@ npm run typecheck && npm test && npm run build && npm run pack:check
 
 Install the built folder with the Paperclip plugin installer (not done by this repo). Migrating from the shell bridge: re-register live watches with `orca_watch_add`, then stop `orca-bridge.timer`.
 
-There is no UI; watches are visible through `orca_watch_list`.
+The settings page is the only UI; watches are visible through `orca_watch_list`.

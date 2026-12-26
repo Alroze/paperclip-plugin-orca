@@ -3,6 +3,7 @@
 //   agent list                          result.agents[]
 //   terminal list                       result.terminals[] {handle, tabId, leafId, worktreePath}
 //   worktree list                       result.worktrees[] {path, branch, displayName, repoId}
+//   repo list                           result.repos[] {id, displayName}
 //   worktree create --repo --name --no-parent [--base-branch]   result.worktree.path (or result.path)
 //   agent launch --agent --model --surface terminal --environment local --worktree path:<p> --prompt   result.launch.outcome.handle
 //   agent read <session> --limit        result.entries[] {kind:'message', role, text}
@@ -15,6 +16,7 @@ import type { Settings } from './config.ts';
 import { parseAgentList, realExec, type Exec, type OrcaAgent } from './orca.ts';
 
 export interface TerminalRow { handle: string; tabId?: string; leafId?: string; worktreePath?: string }
+export interface RepoRow { id: string; displayName: string }
 export interface WorktreeRow { path: string; branch?: string; displayName?: string; repoId?: string; isMainWorktree?: boolean }
 export interface LaunchResult { handle: string | null; operationId: string | null; kind: string | null }
 
@@ -22,6 +24,8 @@ export interface OrcaCli {
   list(): Promise<OrcaAgent[]>;
   terminals(): Promise<TerminalRow[]>;
   worktrees(): Promise<WorktreeRow[]>;
+  /** Registered repos, to turn a worktree's repoId into the repository name. */
+  repos(): Promise<RepoRow[]>;
   worktreeCreate(o: { repo: string; name: string; base?: string }): Promise<{ path: string; branch?: string }>;
   launch(o: { agent: string; model: string; worktree: string; prompt: string }): Promise<LaunchResult>;
   /** The worker's latest result text, bounded by the caller. */
@@ -54,6 +58,10 @@ export function makeCli(s: Settings, exec: Exec = realExec): OrcaCli {
     async worktrees() {
       const r = await json(['worktree', 'list', '--limit', '10000'], 'worktree list');
       return ((r.worktrees as Record<string, unknown>[]) ?? []).map((w) => ({ path: String(w.path), branch: str(w.branch), displayName: str(w.displayName), repoId: str(w.repoId), isMainWorktree: w.isMainWorktree === true }));
+    },
+    async repos() {
+      const r = await json(['repo', 'list'], 'repo list');
+      return ((r.repos as Record<string, unknown>[]) ?? []).map((x) => ({ id: String(x.id), displayName: String(x.displayName ?? x.id) }));
     },
     async worktreeCreate(o) {
       const repo = o.repo.includes(':') ? o.repo : `name:${o.repo}`;

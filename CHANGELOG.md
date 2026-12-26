@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Settings page (company settings, "Orca bridge"): providers, models and roles matrix with caps and the sensitive-data rule, review rules with ordered reviewers, cleanup toggles. Provider and model dropdowns come from a read-only catalog (OpenCode config, Codex config, built-in Claude list).
+- Providers are first-class and separate from the Orca agent kind. Roles (implement, review, qa, security) per provider with per-model override; `orca_worker_launch` takes `purpose` and `reviews`.
+- Independence principle enforced in code: a review, QA or security worker never shares the model or provider of the work it judges; refusals list the allowed models. Settings that pair the same provider are rejected.
+- Fix: launch stored the worktree name as `repo`; it now stores the repository name (via `repo list`) and uses it for `mainBranches`.
+- Migration 003: worker `purpose`, `provider`, `reviews_worker_id`. Old `modelRules` and sensitive lists migrate on read.
+
 ## 0.2.0
 
 - Worker tools: `orca_worktree_create`, `orca_worker_launch`, `orca_worker_read`, `orca_worker_send`, `orca_worker_close`, `orca_workers_list`, `orca_worktree_remove`.

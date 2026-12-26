@@ -73,7 +73,7 @@ export class MemStore implements Store {
   async releaseWorktreeRemove(id: string) { const t = this.trees.find((x) => x.id === id); if (t && t.removedAt === null) t.removingAt = null; }
 }
 
-export const REPO_WT: OrcaWorktree = { path: WORKTREE, displayName: 'alr744', branch: 'refs/heads/alr744' };
+export const REPO_WT: OrcaWorktree = { path: WORKTREE, repoId: 'repo1', displayName: 'alr744', branch: 'refs/heads/alr744' };
 
 export interface Harness {
   svc: OrcaService; store: MemStore; clock: { t: number }; agents: { list: OrcaAgent[] | Error };
@@ -120,6 +120,7 @@ export function harness(over: Partial<Settings> = {}): Harness {
         list: async () => { cliCalls.n++; if (agents.list instanceof Error) throw agents.list; return agents.list; },
         terminals: async () => orca.terminals,
         worktrees: async () => orca.worktrees,
+        repos: async () => [{ id: 'repo1', displayName: 'paperclip' }],
         worktreeCreate: async (o) => { if (fail.create) throw new Error('create refused'); orca.created.push(o); return { path: `/wt/${o.name}` }; },
         launch: async (o) => { if (fail.launch) throw new Error('launch refused'); orca.launched.push(o); return { handle: 'term_new', operationId: 'op1', kind: 'terminal' }; },
         read: async () => orca.readText,

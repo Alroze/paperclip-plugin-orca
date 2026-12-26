@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { definePlugin, runWorker, type PluginContext } from '@paperclipai/plugin-sdk';
-import { DEFAULTS, parseSettings } from './config.ts';
+import { DEFAULTS, parseSettings, validateSettings } from './config.ts';
+import { loadCatalog } from './catalog.ts';
 import { makeCli } from './cli.ts';
 import { makeGit } from './git.ts';
 import { NS } from './namespace.ts';
@@ -54,6 +55,11 @@ export function register(ctx: PluginContext, svc: OrcaService): void {
   ctx.tools.register('orca_worker_close', decl('orca_worker_close'), (p, run) => ops.close(p, run));
   ctx.tools.register('orca_workers_list', decl('orca_workers_list'), (p, run) => ops.workersList(p, run));
   ctx.tools.register('orca_worktree_remove', decl('orca_worktree_remove'), (p, run) => ops.worktreeRemove(p, run));
+  // The settings page's dropdowns. The company id is required: background-style calls must name one.
+  ctx.data.register('catalog', async (p) => {
+    if (typeof p.companyId !== 'string' || !p.companyId) throw new Error('companyId is required');
+    return loadCatalog(await svc.d.settings(p.companyId));
+  });
   ctx.jobs.register('poll', () => inBackground(async () => { await svc.poll(); }));
 }
 
@@ -62,6 +68,10 @@ const plugin = definePlugin({
     if (ctx.db.namespace !== NS) ctx.logger.error('plugin schema differs from the derived namespace; SQL will fail', { host: ctx.db.namespace, derived: NS });
     service = new OrcaService(depsFor(ctx));
     register(ctx, service);
+  },
+  async onValidateConfig(config) {
+    const errors = validateSettings(parseSettings(config));
+    return errors.length ? { ok: false, errors } : { ok: true };
   },
   async onHealth() {
     if (!service) return { status: 'error', message: 'not started' };

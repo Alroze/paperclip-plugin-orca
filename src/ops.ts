@@ -2,7 +2,8 @@
 // Claim-before-act everywhere a second tick or tool call could repeat a destructive step.
 import type { OrcaCli } from './cli.ts';
 import type { Settings } from './config.ts';
-import { checkLaunch, needsNoSensitiveLine, NO_SENSITIVE_LINE, ruleKey } from './policy.ts';
+import { entriesFor, guessProvider, providerOf, type Role, type Settings as Cfg } from './config.ts';
+import { checkLaunch, independenceCheck, needsNoSensitiveLine, NO_SENSITIVE_LINE, ruleKey, type Implementer } from './policy.ts';
 import { worktreePath, type OrcaAgent } from './orca.ts';
 import type { OrcaService, RunCtx, ToolOut, IssueInfo } from './service.ts';
 import type { WorkerRow, WorktreeRow } from './store.ts';
@@ -111,7 +112,8 @@ export class Ops {
     const t = await this.ownTask(str(p.task), run, 'launch workers for it');
     if ('error' in t) return fail(t.error);
     const s = await this.d.settings(run.companyId);
-    const check = checkLaunch(s, agent, model, data);
+    const purpose = str(p.purpose) || 'implement';
+    const check = checkLaunch(s, agent, model, data, purpose);
     if (!check.ok) return fail(check.error);
     const cli = this.d.cli(s);
     let agents: OrcaAgent[], trees;
@@ -119,9 +121,23 @@ export class Ops {
     const tree = trees.find((x) => x.path === wt) ?? (() => { const m = trees.filter((x) => x.displayName === wt); return m.length === 1 ? m[0] : undefined; })();
     if (!tree) return fail(`Worktree "${wt}" is not an Orca worktree. Create one with orca_worktree_create, or pass the exact path.`);
 
+    // Independence: a reviewer never shares the model or provider of the work it reviews.
+    let reviewed: WorkerRow | null = null;
+    let independence = '';
+    if (purpose !== 'implement') {
+      const found = await this.implementers(s, run.companyId, purpose as Role, str(p.reviews), t.issue, tree.path);
+      if ('error' in found) return fail(found.error);
+      reviewed = found.reviewed;
+      const verdict = independenceCheck(s, purpose as Role, agent, model, found.implementers, found.label);
+      if (!verdict.ok) return fail(verdict.error);
+      independence = found.implementers.length
+        ? `checked against ${found.implementers.map((i) => i.label).join(', ')}`
+        : `no implementing worker is known for ${found.label}, so independence could not be checked`;
+    }
+
     const open = await this.d.store.listWorkers(run.companyId, { open: true });
     const now = this.d.now();
-    const rule = check.rule;
+    const rule = check.entry;
     if (rule.maxConcurrent) {
       const running = open.filter((w) => w.source === 'launched' && w.rule === ruleKey(rule) && this.isRunning(w, agents, now)).length;
       if (running >= rule.maxConcurrent) return fail(`Lane full: ${running} of ${rule.maxConcurrent} ${rule.model} workers are running company-wide. Wait for one to finish; check orca_workers_list.`);
@@ -129,9 +145,11 @@ export class Ops {
     const busy = agents.find((a) => worktreePath(a) === tree.path && a.state === 'working');
     if (busy) return fail(`A worker (${busy.orcaSessionId}) is still working in ${tree.path}. Wait for it, or use another worktree.`);
 
-    const full = needsNoSensitiveLine(s, model) ? `${brief}\n\n${NO_SENSITIVE_LINE}` : brief;
+    const repoName = await this.repoName(cli, tree);
+    const full = needsNoSensitiveLine(s, agent, model) ? `${brief}\n\n${NO_SENSITIVE_LINE}` : brief;
     const w = blankWorker({ id: this.d.uuid(), companyId: run.companyId, issueId: t.issue.id, issueIdentifier: t.issue.identifier, agentId: run.agentId, runId: run.runId || null, source: 'launched',
-      agentKind: agent, model, rule: ruleKey(rule), dataClass: data, worktree: tree.path, repo: tree.displayName ?? null, launchedAt: now });
+      agentKind: agent, model, rule: ruleKey(rule), dataClass: data, worktree: tree.path, repo: repoName, launchedAt: now,
+      purpose, provider: rule.provider, reviewsWorkerId: reviewed?.id ?? null });
     await this.d.store.insertWorker(w);
     let launched;
     try { launched = await cli.launch({ agent, model, worktree: tree.path, prompt: full }); }
@@ -141,7 +159,7 @@ export class Ops {
     }
     const reg = await this.svc.registerWatch(t.issue, run, 'worktree', tree.path, verify);
     await this.d.store.updateWorker(w.id, { terminalHandle: launched.handle, watchId: reg.id });
-    await this.d.store.upsertWorktree({ id: this.d.uuid(), companyId: run.companyId, issueId: t.issue.id, issueIdentifier: t.issue.identifier, agentId: run.agentId, repo: null, name: tree.displayName ?? null, path: tree.path,
+    await this.d.store.upsertWorktree({ id: this.d.uuid(), companyId: run.companyId, issueId: t.issue.id, issueIdentifier: t.issue.identifier, agentId: run.agentId, repo: repoName, name: tree.displayName ?? null, path: tree.path,
       createdByPlugin: false, createdAt: now, nextCheckAt: null, removingAt: null, removedAt: null, removeReason: null });
 
     // A terminal agent gets its session id once it reports to Orca, usually within seconds.
@@ -156,16 +174,62 @@ export class Ops {
     }
     await this.comment({ issueId: t.issue.id, companyId: run.companyId, issueIdentifier: t.issue.identifier }, [
       `**Orca worker launched** (automated Orca bridge, ${utc(now)} UTC)`,
-      `- Worker: \`${agent}\` model \`${model}\` (${data === 'sensitive' ? 'sensitive data lane' : 'code lane'}), terminal \`${launched.handle ?? '?'}\`${session ? `, session \`${session}\`` : ''}`,
+      `- Worker: \`${agent}\` model \`${model}\` (${providerOf(s, rule.provider)?.name ?? rule.provider}), purpose **${purpose}**${reviewed ? ` reviewing worker \`${reviewed.sessionId ?? reviewed.id}\` (${reviewed.model ?? '?'})` : ''}, ${data === 'sensitive' ? 'sensitive data lane' : 'code lane'}, terminal \`${launched.handle ?? '?'}\`${session ? `, session \`${session}\`` : ''}`,
       `- Worktree: \`${tree.path}\``,
+      purpose !== 'implement' ? `- Independence: ${independence}` : null,
       `- To verify: ${verify}`,
       `You will be woken when it finishes (watch ${reg.id}).`,
-    ].join('\n'));
+    ].filter(Boolean).join('\n'));
     this.d.log.info('worker launched', { task: t.issue.identifier, agent, model, worktree: tree.path, handle: launched.handle, session });
     return {
       content: `Launched ${agent} ${model} in ${tree.path}${session ? `, session ${session}` : ' (its session id appears in orca_workers_list once the worker has started)'}. Watch ${reg.id} registered. Set your 4-hour backstop monitor now and end this run.`,
-      data: { workerId: w.id, sessionId: session, terminalHandle: launched.handle, watchId: reg.id, worktree: tree.path },
+      data: { workerId: w.id, purpose, provider: rule.provider, sessionId: session, terminalHandle: launched.handle, watchId: reg.id, worktree: tree.path },
     };
+  }
+
+  /** The repository name of a worktree (Orca's worktree list has only the repo id). */
+  private async repoName(cli: OrcaCli, tree: { repoId?: string; displayName?: string }): Promise<string | null> {
+    if (!tree.repoId) return null;
+    try { return (await cli.repos()).find((r) => r.id === tree.repoId)?.displayName ?? null; } catch { return null; }
+  }
+
+  /** Whoever implemented the work a reviewer, QA or security worker will judge. */
+  private async implementers(s: Cfg, companyId: string, purpose: Role, ref: string, issue: IssueInfo, treePath: string):
+    Promise<{ implementers: Implementer[]; reviewed: WorkerRow | null; label: string } | { error: string }> {
+    const all = await this.d.store.listWorkers(companyId);
+    const toImpl = (w: WorkerRow): Implementer | null => {
+      if (!w.agentKind || !w.model) return null;
+      const provider = w.provider ?? entriesFor(s, w.agentKind, w.model)[0]?.provider ?? guessProvider(w.agentKind, w.model);
+      return { agent: w.agentKind, model: w.model, provider, label: `${w.model} (${providerOf(s, provider)?.name ?? provider})` };
+    };
+    const isImpl = (w: WorkerRow) => w.purpose === 'implement' || (w.purpose === null && w.source === 'launched');
+    if (purpose === 'review') {
+      if (!ref) return { error: 'purpose "review" needs reviews: the worker id or session of the work being reviewed.' };
+      const w = await this.findWorker(companyId, ref, false);
+      if (!w) return { error: 'reviews must name a worker the plugin launched or watched in your company (worker id, session id or terminal handle).' };
+      const i = toImpl(w);
+      if (!i) return { error: `Cannot check independence: the model of worker ${w.sessionId ?? w.id} is unknown (it was only watched). Review work from a worker launched with orca_worker_launch.` };
+      return { implementers: [i], reviewed: w, label: w.issueIdentifier };
+    }
+    // QA and security judge the whole task: every implementing worker on it and on tasks sharing its worktree.
+    let reviewed: WorkerRow | null = null;
+    let taskIds: string[] = [issue.id];
+    let label = issue.identifier;
+    if (ref) {
+      const w = await this.findWorker(companyId, ref, false);
+      if (w) { reviewed = w; taskIds = [w.issueId]; label = w.issueIdentifier; }
+      else {
+        const other = await this.svc.issue(ref, companyId);
+        if (!other) return { error: `reviews "${ref}" is neither a worker of your company nor a task in it.` };
+        taskIds = [other.id]; label = other.identifier;
+      }
+    }
+    const direct = all.filter((w) => taskIds.includes(w.issueId) && isImpl(w));
+    const trees = new Set([treePath, ...direct.map((w) => w.worktree).filter((x): x is string => !!x)]);
+    const sharing = all.filter((w) => isImpl(w) && w.worktree && trees.has(w.worktree));
+    const seen = new Map<string, Implementer>();
+    for (const w of [...direct, ...sharing]) { const i = toImpl(w); if (i) seen.set(`${i.agent}:${i.model}`, i); }
+    return { implementers: [...seen.values()], reviewed, label };
   }
 
   /** A launched worker counts against its lane while it works, or while it has not reported yet and was launched recently. */
@@ -316,7 +380,8 @@ export class Ops {
     const live = agents.find((a) => worktreePath(a) === row.path && a.state !== 'done');
     if (live) return { removed: false, reason: `a worker in it is ${live.state}` };
     if ((await store.listActive(row.companyId)).some((w) => w.kind === 'worktree' && w.target === row.path)) return { removed: false, reason: 'a watch on it is still active' };
-    const repoName = row.repo ?? '';
+    let repoName = row.repo ?? '';
+    if (!repoName) { try { const t = (await cli.worktrees()).find((x) => x.path === row.path); repoName = (await this.repoName(cli, t ?? {})) ?? ''; } catch { /* default branches */ } }
     const main = s.mainBranches[repoName] ? [s.mainBranches[repoName]!] : ['main', 'master'];
     let verdict;
     try {
@@ -401,6 +466,6 @@ export class Ops {
 }
 
 export function blankWorker(o: Partial<WorkerRow> & Pick<WorkerRow, 'id' | 'companyId' | 'issueId' | 'issueIdentifier' | 'agentId' | 'source' | 'launchedAt'>): WorkerRow {
-  return { runId: null, agentKind: null, model: null, rule: null, dataClass: null, worktree: null, repo: null, terminalHandle: null, sessionId: null, watchId: null,
+  return { runId: null, agentKind: null, model: null, rule: null, dataClass: null, purpose: null, provider: null, reviewsWorkerId: null, worktree: null, repo: null, terminalHandle: null, sessionId: null, watchId: null,
     collectedAt: null, firedAt: null, missCount: 0, closingAt: null, closedAt: null, closeReason: null, ...o };
 }
