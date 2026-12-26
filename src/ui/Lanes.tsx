@@ -70,7 +70,7 @@ function RoleLanesSection({ roleLanes, cliOk, nav }: { roleLanes: RoleLaneStatus
   return (
     <section className="card" aria-labelledby="orca-role-lanes">
       <h3 id="orca-role-lanes">Lanes by role</h3>
-      <p className="hint">Each lane takes one worker of its role. Lane numbers are the preference order: agents use the lowest-numbered free lane that fits.{cliOk ? '' : ' The Orca CLI could not be read, so which lanes are busy is unknown.'}</p>
+      <p className="hint">Each lane takes one worker of its role. Lane numbers are the preference order: a launch without a model takes the first free lane that fits. A backup lane is used only when no main lane's model may take the work.{cliOk ? '' : ' The Orca CLI could not be read, so which lanes are busy is unknown.'}</p>
       <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(auto-fill,minmax(280px,1fr))' }}>
         {roleLanes.map((r) => {
           const busy = r.lanes.filter((l) => l.busy).length;
@@ -82,7 +82,7 @@ function RoleLanesSection({ roleLanes, cliOk, nav }: { roleLanes: RoleLaneStatus
                   {r.lanes.map((l) => (
                     <li key={l.n}>
                       <span className="no">Lane {l.n}</span>
-                      <span><code>{l.model}</code> <span className="hint">{l.providerName}</span></span>
+                      <span><code>{l.model}</code> <span className="hint">{l.providerName}{l.backup ? ', backup' : ''}</span></span>
                       <span style={{ marginLeft: 'auto' }}>{!cliOk ? <span className="muted">unknown</span> : l.busy ? <>busy: <a {...nav.linkProps(`/issues/${encodeURIComponent(l.busy.task)}`)}>{l.busy.task}</a></> : <span className="muted">free</span>}</span>
                     </li>
                   ))}

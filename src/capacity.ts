@@ -69,7 +69,7 @@ export const dailyText = (s: Settings, u: DailyUse): string =>
 
 // ---- role lanes ---------------------------------------------------------------------------------------------------
 
-export interface LaneSlot { role: Role; /** Lane number within the role, from 1. */ n: number; /** `agent:model`. */ model: string; worker: WorkerRow | null }
+export interface LaneSlot { role: Role; /** Lane number within the role, from 1. */ n: number; /** `agent:model`. */ model: string; backup: boolean; worker: WorkerRow | null }
 export interface RoleOccupancy { slots: LaneSlot[]; /** Running workers of the role with no lane (lanes removed or changed since they started). */ overflow: WorkerRow[] }
 export type Occupancy = Record<Role, RoleOccupancy>;
 
@@ -81,7 +81,7 @@ export function occupancy(s: Settings, open: WorkerRow[], agents: OrcaAgent[], n
   if (!s.lanes) return null;
   const out = {} as Occupancy;
   for (const role of ROLES) {
-    const slots: LaneSlot[] = s.lanes[role].map((l, i) => ({ role, n: i + 1, model: l.model, worker: null }));
+    const slots: LaneSlot[] = s.lanes[role].map((l, i) => ({ role, n: i + 1, model: l.model, backup: !!l.backup, worker: null }));
     const running = open.filter((w) => w.source === 'launched' && w.rule && workerRole(w) === role && isRunning(w, agents, now)).sort((a, b) => a.launchedAt - b.launchedAt);
     const rest: WorkerRow[] = [];
     for (const w of running) {
@@ -132,8 +132,11 @@ export function makeRoom(s: Settings, role: Role, open: WorkerRow[], agents: Orc
     render: (allowed) => {
       const keys = new Map(allowed.map((m) => [entryKey(m), m]));
       if (occ) {
-        return occ[role].slots.filter((x) => !x.worker && keys.has(x.model) && !daily(keys.get(x.model)!))
-          .map((x) => { const m = keys.get(x.model)!; return `lane ${x.n} ${m.model} (${m.agent}, ${name(m)})`; }).join(', ');
+        // Backup lanes only count when no main lane's model is allowed (busy or not).
+        const ok = (x: LaneSlot) => keys.has(x.model) && !daily(keys.get(x.model)!);
+        const mainAllowed = occ[role].slots.some((x) => !x.backup && ok(x));
+        return occ[role].slots.filter((x) => !x.worker && ok(x) && (!x.backup || !mainAllowed))
+          .map((x) => { const m = keys.get(x.model)!; return `lane ${x.n} ${m.model} (${m.agent}, ${name(m)})${x.backup ? ' (backup)' : ''}`; }).join(', ');
       }
       return allowed.filter((m) => !daily(m) && !lane(m)).map((m) => `${m.model} (${m.agent})`).join(', ');
     },

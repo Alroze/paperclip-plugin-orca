@@ -164,7 +164,7 @@ function RoleLanesCards({ s, set, say }: { s: Draft; set: (f: (d: Draft) => Draf
     <>
       <section className="card" aria-labelledby="orca-role-lanes">
         <h3 id="orca-role-lanes">Lanes per role</h3>
-        <p className="hint">A lane is one worker at a time for one role. Each role has its own numbered lanes; the number is the preference order, and agents use the lowest-numbered free lane that fits. A model runs as many workers of a role as it has lanes in that role. A role with no lanes takes no launches.</p>
+        <p className="hint">A lane is one worker at a time for one role. Each role has its own numbered lanes; the number is the preference order. A launch without a model gets the first free lane that fits (role, data rule, independence, daily limit). A model runs as many workers of a role as it has lanes in that role. A role with no lanes takes no launches.</p>
         {s.lanes
           ? <>
               <p><strong>Per model, all roles:</strong> {totals.length ? totals.join(' · ') : 'no lanes yet'}</p>
@@ -189,15 +189,19 @@ function RoleLanesCards({ s, set, say }: { s: Draft; set: (f: (d: Draft) => Draf
                 onClick={() => patch(r, (l) => [...l, { model: entryKey(options[0]!) }])}>Add lane</button>
             </div>
             {!lanes.length && <p className="muted">No {ROLE_NAMES[r].toLowerCase()} lanes: {r} launches are refused.</p>}
+            {lanes.length > 0 && <p className="hint" id={`orca-backup-${r}`}>Backup: used only when no main lane's model may take the work (role, data rule, independence, daily limit). Busy main lanes do not open it; the work waits.</p>}
             {lanes.length > 0 && (
               <ol className="lanes">
                 {lanes.map((l, i) => (
                   <li key={i}>
                     <span className="no">Lane {i + 1}</span>
-                    <select value={l.model} aria-label={`${ROLE_NAMES[r]} lane ${i + 1}: model`} onChange={(e) => patch(r, (x) => x.map((y, j) => (j === i ? { model: e.target.value } : y)))}>
+                    <select value={l.model} aria-label={`${ROLE_NAMES[r]} lane ${i + 1}: model`} onChange={(e) => patch(r, (x) => x.map((y, j) => (j === i ? { ...y, model: e.target.value } : y)))}>
                       {!options.some((m) => entryKey(m) === l.model) && <option value={l.model}>{label(l.model)}, no {r} role</option>}
                       {options.map((m) => <option key={entryKey(m)} value={entryKey(m)}>{label(entryKey(m))}</option>)}
                     </select>
+                    <label className="row" style={{ gap: 4 }} title="Used only when no main lane's model may take the work (role, data, independence, daily limit). Busy main lanes do not open it.">
+                      <input type="checkbox" checked={!!l.backup} aria-describedby={`orca-backup-${r}`} onChange={(e) => patch(r, (x) => x.map((y, j) => (j === i ? (e.target.checked ? { ...y, backup: true } : { model: y.model }) : y)))} /> Backup
+                    </label>
                     <span className="row" style={{ marginLeft: 'auto' }}>
                       <button type="button" className="btn small" aria-label={`Move ${ROLE_NAMES[r]} lane ${i + 1} up`} disabled={i === 0} onClick={() => patch(r, (x) => { const a = [...x]; [a[i - 1], a[i]] = [a[i]!, a[i - 1]!]; return a; })}>↑</button>
                       <button type="button" className="btn small" aria-label={`Move ${ROLE_NAMES[r]} lane ${i + 1} down`} disabled={i === lanes.length - 1} onClick={() => patch(r, (x) => { const a = [...x]; [a[i + 1], a[i]] = [a[i]!, a[i + 1]!]; return a; })}>↓</button>

@@ -4,6 +4,7 @@ import type { OrcaCli, TerminalRow } from './cli.ts';
 import type { Settings } from './config.ts';
 import { ROLES, entriesFor, guessProvider, providerOf, rolesOf, type Role, type Settings as Cfg } from './config.ts';
 import { allowedFor, checkLaunch, independenceCheck, needsNoSensitiveLine, NO_SENSITIVE_LINE, PURPOSES, ruleKey, unknownImplementerCheck, type Implementer, type Judged } from './policy.ts';
+import { autoPick, mainLaneAllowed, verdicts, type PickCtx } from './pick.ts';
 import { RESET_TEXT, dailyFull, dailyText, dailyUse, freeLane, inLane, isImpl, isRunning, launchesToday, makeRoom, occupancy, roleWord, utcDayStart } from './capacity.ts';
 import { worktreePath, type OrcaAgent } from './orca.ts';
 import type { OrcaService, RunCtx, ToolOut, IssueInfo } from './service.ts';
@@ -113,14 +114,19 @@ export class Ops {
 
   private async doLaunch(params: unknown, run: RunCtx): Promise<ToolOut> {
     const p = (params ?? {}) as Record<string, unknown>;
-    const agent = str(p.agent), model = str(p.model), brief = str(p.brief), data = str(p.data), verify = str(p.verify), wt = str(p.worktree);
-    if (!agent || !model || !brief || !verify || !wt) return fail('worktree, agent, model, brief, data and verify are all required.');
+    let agent = str(p.agent), model = str(p.model);
+    const brief = str(p.brief), data = str(p.data), verify = str(p.verify), wt = str(p.worktree);
+    // Auto: no agent and no model (or model "auto"): the plugin picks the first free lane that passes every check.
+    const auto = (!agent && !model) || model === 'auto';
+    if (!brief || !verify || !wt) return fail('worktree, brief, data and verify are required. Leave agent and model out to let the plugin pick the lane.');
+    if (!auto && (!agent || !model)) return fail('Give both agent and model, or leave both out to let the plugin pick the lane.');
     const t = await this.ownTask(str(p.task), run, 'launch workers for it');
     if ('error' in t) return fail(t.error);
     const s = await this.d.settings(run.companyId);
     const purpose = str(p.purpose) || 'implement';
-    const check = checkLaunch(s, agent, model, data, purpose);
-    if (!check.ok) return fail(check.error);
+    if (data !== 'code' && data !== 'sensitive') return fail('data must be "code" or "sensitive". Use "sensitive" for anything touching statements, personal data, PII or secrets.');
+    if (!PURPOSES.includes(purpose as Role)) return fail(`purpose must be one of ${PURPOSES.join(', ')}.`);
+    if (!auto) { const c = checkLaunch(s, agent, model, data, purpose); if (!c.ok) return fail(c.error); }
     const cli = this.d.cli(s);
     let agents: OrcaAgent[], trees;
     try { agents = await cli.list(); trees = await cli.worktrees(); } catch (e) { return fail(`The Orca CLI failed, nothing was launched: ${err(e)}`); }
@@ -135,16 +141,28 @@ export class Ops {
     const occ = occupancy(s, open, agents, now);
     const room = makeRoom(s, role, open, agents, now, counts, occ);
 
-    // Independence: a reviewer never shares the model or provider of the work it reviews.
+    // Who did the work being judged. Plan workers (planning, architecture, investigation) write no change, so they judge nothing and are not judged.
     let reviewed: WorkerRow | null = null;
     let independence = '';
     let judged: Judged = { kind: 'none' };
-    // Plan workers (planning, architecture, investigation) write no change, so they judge nothing and are not judged.
-    if (purpose !== 'implement' && purpose !== 'plan') {
-      const found = await this.implementers(s, run.companyId, purpose as Role, str(p.reviews), t.issue, tree.path);
-      if ('error' in found) return fail(found.error);
+    const judging = purpose !== 'implement' && purpose !== 'plan';
+    const found = judging ? await this.implementers(s, run.companyId, role, str(p.reviews), t.issue, tree.path) : null;
+    if (found && 'error' in found) return fail(found.error);
+    if (found) judged = found.unknownModel ? { kind: 'unknown' } : { kind: 'implementers', implementers: found.implementers };
+    const pctx: PickCtx = { s, role, data, judged, occ, open, agents, now, counts };
+
+    let picked: number | null = null;
+    if (auto) {
+      const pick = autoPick(pctx);
+      if (!pick.ok) return fail(pick.error);
+      agent = pick.entry.agent; model = pick.entry.model; picked = pick.lane;
+    }
+    const check = checkLaunch(s, agent, model, data, purpose);
+    if (!check.ok) return fail(check.error);
+
+    // Independence: a reviewer never shares the model or provider of the work it reviews.
+    if (found) {
       reviewed = found.reviewed;
-      judged = found.unknownModel ? { kind: 'unknown' } : { kind: 'implementers', implementers: found.implementers };
       if (found.unknownModel) {
         const verdict = unknownImplementerCheck(s, agent, model, found.unknownModel, room);
         if (!verdict.ok) return fail(verdict.error);
@@ -174,8 +192,14 @@ export class Ops {
       const slots = occ[role].slots, mine = slots.filter((x) => x.model === ruleKey(rule));
       if (!slots.length) return fail(`Refused: no ${roleWord(role)} lanes are set in the Orca settings.`);
       if (!mine.length) return fail(`Refused: ${rule.model} has no ${roleWord(role)} lane in the Orca settings.${others()}`);
-      lane = freeLane(occ, role, ruleKey(rule));
-      if (lane === null) return fail(`No free ${roleWord(role)} lane for ${rule.model}: its ${roleWord(role)} lane${mine.length > 1 ? 's' : ''} (${mine.map((x) => x.n).join(', ')}) ${mine.length > 1 ? 'are' : 'is'} busy.${others()}`);
+      // Backup lanes open only when no main lane's model is allowed for this work.
+      const usable = mainLaneAllowed(pctx) ? mine.filter((x) => !x.backup) : mine;
+      if (!usable.length) {
+        const main = verdicts(pctx).filter((v) => !v.backup && v.allowed).map((v) => `lane ${v.lane} ${v.model}`);
+        return fail(`Refused: ${rule.model} has only backup ${roleWord(role)} lanes (${mine.map((x) => x.n).join(', ')}). A backup lane is used only when no main ${roleWord(role)} lane's model may take the work, and ${main.join(', ')} may (busy or not).${others()}`);
+      }
+      lane = picked ?? usable.find((x) => !x.worker)?.n ?? null;
+      if (lane === null) return fail(`No free ${roleWord(role)} lane for ${rule.model}: its ${roleWord(role)} lane${usable.length > 1 ? 's' : ''} (${usable.map((x) => x.n).join(', ')}) ${usable.length > 1 ? 'are' : 'is'} busy.${others()}`);
     } else if (rule.maxConcurrent) {
       const running = open.filter((w) => inLane(w, ruleKey(rule)) && isRunning(w, agents, now)).length;
       if (running >= rule.maxConcurrent) return fail(`Lane full: ${running} of ${rule.maxConcurrent} ${rule.model} workers are running company-wide. Wait for one to finish; check orca_workers_list.${others()}`);
@@ -213,7 +237,7 @@ export class Ops {
     await this.comment({ issueId: t.issue.id, companyId: run.companyId, issueIdentifier: t.issue.identifier, agentId: run.agentId }, [
       `**Orca worker launched** (automated Orca bridge, ${utc(now)} UTC)`,
       `- Worker: \`${agent}\` model \`${model}\` (${providerOf(s, rule.provider)?.name ?? rule.provider}), purpose **${purpose}**${reviewed ? ` reviewing worker \`${reviewed.sessionId ?? reviewed.id}\` (${reviewed.model ?? '?'})` : ''}, ${data === 'sensitive' ? 'sensitive data lane' : 'code lane'}, terminal \`${launched.handle ?? '?'}\`${session ? `, session \`${session}\`` : ''}`,
-      lane !== null ? `- Lane: ${roleWord(role)} lane ${lane}, ${rule.model}` : null,
+      lane !== null ? `- Lane: ${auto ? 'auto-picked' : 'requested'} ${roleWord(role)} lane ${lane}, ${rule.model}` : auto ? `- Lane: auto-picked ${rule.model} (role lanes are not set; first model with room in settings order)` : null,
       `- Worktree: \`${tree.path}\``,
       purpose !== 'implement' && purpose !== 'plan' ? `- Independence: ${independence}` : null,
       `- To verify: ${verify}`,
@@ -221,8 +245,8 @@ export class Ops {
     ].filter(Boolean).join('\n'));
     this.d.log.info('worker launched', { task: t.issue.identifier, agent, model, worktree: tree.path, handle: launched.handle, session });
     return {
-      content: `Launched ${agent} ${model}${lane !== null ? ` in ${roleWord(role)} lane ${lane}` : ''} in ${tree.path}${session ? `, session ${session}` : ' (its session id appears in orca_workers_list once the worker has started)'}. Watch ${reg.id} registered. Set your 4-hour backstop monitor now and end this run.`,
-      data: { workerId: w.id, purpose, provider: rule.provider, lane, sessionId: session, terminalHandle: launched.handle, watchId: reg.id, worktree: tree.path },
+      content: `Launched ${agent} ${model}${lane !== null ? ` (${auto ? 'auto-picked' : 'requested'} ${roleWord(role)} lane ${lane})` : auto ? ' (auto-picked)' : ''} in ${tree.path}${session ? `, session ${session}` : ' (its session id appears in orca_workers_list once the worker has started)'}. Watch ${reg.id} registered. Set your 4-hour backstop monitor now and end this run.`,
+      data: { workerId: w.id, agent, model, autoPicked: auto, purpose, provider: rule.provider, lane, sessionId: session, terminalHandle: launched.handle, watchId: reg.id, worktree: tree.path },
     };
   }
 
@@ -412,6 +436,7 @@ export class Ops {
     const counts = launchesToday(s, await this.d.store.listWorkers(run.companyId, { launchedSince: utcDayStart(now) }), now);
     const occ = occupancy(s, open, agents, now);
     let fitting: Set<string> | null = null;
+    let pctx: PickCtx | null = null;
     if (purpose) {
       let judged: Judged = { kind: 'none' };
       if (taskRef && purpose !== 'implement' && purpose !== 'plan') {
@@ -422,43 +447,46 @@ export class Ops {
         judged = found.unknownModel ? { kind: 'unknown' } : { kind: 'implementers', implementers: found.implementers };
       }
       fitting = new Set(allowedFor(s, purpose as Role, data, judged).map(ruleKey));
+      pctx = { s, role: purpose as Role, data, judged, occ, open, agents, now, counts };
     }
+    // The same verdicts auto picking uses, keyed by lane number (lanes set) or model key.
+    const vs = pctx ? verdicts(pctx) : [];
+    const verdictOf = (lane: number | null, key: string) => vs.find((v) => (lane !== null ? v.lane === lane : v.key === key));
+    const pick = pctx ? autoPick(pctx) : null;
     const provName = (id: string) => providerOf(s, id)?.name ?? id;
     const roles = (purpose ? [purpose as Role] : [...ROLES]).map((role) => {
       const room = makeRoom(s, role, open, agents, now, counts, occ);
       const daily = s.providers.map((pr) => dailyUse(s, counts, pr.id, role)).filter((u) => u.limit > 0)
         .map((u) => ({ provider: u.provider, providerName: provName(u.provider), used: u.used, limit: u.limit, full: dailyFull(u) }));
       const entries = new Map(s.models.map((m) => [ruleKey(m), m]));
-      const fits = (key: string) => {
-        const m = entries.get(key);
-        if (!m || !fitting) return undefined;
-        if (!fitting.has(key)) return { fits: false, why: 'not allowed for this launch (role, data rule or independence)' };
-        const why = room.unavailable(m);
-        return why ? { fits: false, why } : { fits: true };
+      const fits = (lane: number | null, key: string) => {
+        const v = verdictOf(lane, key);
+        return v ? { fits: v.fits, ...(v.why ? { why: v.why } : {}) } : undefined;
       };
       if (occ) {
         const lanes = occ[role].slots.map((x) => {
           const m = entries.get(x.model);
-          const f = x.worker ? (fitting ? { fits: false, why: 'busy' } : undefined) : fits(x.model);
-          return { lane: x.n, model: m?.model ?? x.model, agent: m?.agent ?? x.model.split(':')[0], provider: m?.provider ?? null, providerName: m ? provName(m.provider) : null,
+          const f = fits(x.n, x.model);
+          return { lane: x.n, backup: x.backup, model: m?.model ?? x.model, agent: m?.agent ?? x.model.split(':')[0], provider: m?.provider ?? null, providerName: m ? provName(m.provider) : null,
             busy: x.worker ? { task: x.worker.issueIdentifier, workerId: x.worker.id } : null, ...(f ?? {}) };
         });
         return { role, lanes, daily, overflow: occ[role].overflow.length };
       }
       const models = s.models.filter((m) => rolesOf(s, m).includes(role)).map((m) => {
         const running = open.filter((w) => inLane(w, ruleKey(m)) && isRunning(w, agents, now)).length;
-        return { model: m.model, agent: m.agent, provider: m.provider, providerName: provName(m.provider), running, maxConcurrent: m.maxConcurrent ?? null, ...(fits(ruleKey(m)) ?? {}) };
+        return { model: m.model, agent: m.agent, provider: m.provider, providerName: provName(m.provider), running, maxConcurrent: m.maxConcurrent ?? null, ...(fits(null, ruleKey(m)) ?? {}) };
       });
       return { role, models, daily };
     });
     const lines: string[] = [occ
-      ? 'Role lanes, in order. Use the lowest-numbered free lane that fits.'
-      : 'Role lanes are not set: each model is capped by its "max at once" (company-wide, all roles together).'];
+      ? 'Role lanes, in order. Leave agent and model out of orca_worker_launch and the plugin picks the first free lane that fits.'
+      : 'Role lanes are not set: each model is capped by its "max at once" (company-wide, all roles together). Leave agent and model out of orca_worker_launch and the plugin picks the first model with room.'];
+    if (pick) lines.push(pick.ok ? `Auto would pick now: ${pick.lane !== null ? `${roleWord(purpose as Role)} lane ${pick.lane}, ` : ''}${pick.entry.model} (${pick.entry.agent}).` : `Auto would pick nothing now. ${pick.error}`);
     for (const r of roles) {
       lines.push(`${roleWord(r.role)}:`);
       if (r.lanes) {
         if (!r.lanes.length) lines.push('  no lanes are set; launches for this role are refused');
-        for (const l of r.lanes) lines.push(`  lane ${l.lane}  ${l.model} (${l.agent}${l.providerName ? `, ${l.providerName}` : ''})  ${l.busy ? `busy: ${l.busy.task}` : 'free'}${'fits' in l ? (l.fits ? '  fits' : `  does not fit: ${l.why}`) : ''}`);
+        for (const l of r.lanes) lines.push(`  lane ${l.lane}${l.backup ? ' (backup)' : ''}  ${l.model} (${l.agent}${l.providerName ? `, ${l.providerName}` : ''})  ${l.busy ? `busy: ${l.busy.task}` : 'free'}${'fits' in l ? (l.fits ? '  fits' : `  does not fit: ${l.why}`) : ''}`);
         if (r.overflow) lines.push(`  ${r.overflow} running worker(s) without a lane (lanes changed since they started)`);
       } else {
         for (const m of r.models) lines.push(`  ${m.model} (${m.agent}, ${m.providerName})  ${m.running} running${m.maxConcurrent ? ` of ${m.maxConcurrent}` : ', no cap'}${'fits' in m ? (m.fits ? '  fits' : `  does not fit: ${m.why}`) : ''}`);
@@ -466,7 +494,8 @@ export class Ops {
       for (const d of r.daily) lines.push(`  daily limit ${d.providerName}: ${d.used} of ${d.limit} today${d.full ? ' (used up)' : ''}`);
     }
     lines.push(`Daily limits ${RESET_TEXT}.`);
-    return { content: lines.join('\n'), data: { lanesSet: !!occ, resets: '00:00 UTC', roles } };
+    const autoData = pick ? (pick.ok ? { agent: pick.entry.agent, model: pick.entry.model, lane: pick.lane } : { error: pick.error }) : undefined;
+    return { content: lines.join('\n'), data: { lanesSet: !!occ, resets: '00:00 UTC', roles, ...(autoData ? { autoPick: autoData } : {}) } };
   }
 
   async worktreeRemove(params: unknown, run: RunCtx): Promise<ToolOut> {

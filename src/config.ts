@@ -16,6 +16,9 @@ export interface Provider {
 export interface Lane {
   /** `agent:model` of a models[] entry. */
   model: string;
+  /** Backup lane: used only when no main (non-backup) lane of the role has a model allowed for the work
+   *  (role, data rule, independence, daily limit). Main lanes being busy does not open it. */
+  backup?: boolean;
 }
 export type RoleLanes = Record<Role, Lane[]>;
 export interface ModelEntry {
@@ -182,7 +185,7 @@ export function parseLanes(v: unknown): RoleLanes | null {
     if (!Array.isArray(list)) continue;
     for (const x of list) {
       const l = obj(x);
-      if (l && typeof l.model === 'string' && l.model.includes(':') && l.model.trim()) out[r].push({ model: l.model.trim() });
+      if (l && typeof l.model === 'string' && l.model.includes(':') && l.model.trim()) out[r].push({ model: l.model.trim(), ...(l.backup === true ? { backup: true } : {}) });
     }
   }
   return out;

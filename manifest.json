@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -137,15 +137,13 @@
     {
       "name": "orca_worker_launch",
       "displayName": "Launch an Orca worker",
-      "description": "Launch a Claude, Codex or OpenCode worker in a worktree for your task, register its watch and record it on the task. Enforces the data rule (sensitive work never goes to models marked never-sensitive), the model's roles, a free lane (role lanes when set, else the model's lane cap), the provider's daily limit for the purpose, and independence: a review, QA or security worker never shares the model or provider of the work it judges. A refusal lists what has room. Only the task's assignee. Then set your 4-hour backstop monitor and end the run.",
+      "description": "Launch a worker in a worktree for your task, register its watch and record it on the task. Normally leave agent and model out: the plugin picks the first free lane of the purpose that passes every rule (role, data rule, independence, daily limit, backup lanes) and says which lane it took; a refusal lists each lane tried and why it did not fit. Giving agent and model launches exactly that model, under the same rules. Only the task's assignee. Then set your 4-hour backstop monitor and end the run.",
       "parametersSchema": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "task",
           "worktree",
-          "agent",
-          "model",
           "brief",
           "data",
           "verify"
@@ -166,11 +164,11 @@
               "codex",
               "opencode"
             ],
-            "description": "Agent kind."
+            "description": "Agent kind. Normally leave out (with model) so the plugin picks the lane."
           },
           "model": {
             "type": "string",
-            "description": "Full model id, for example claude-sonnet-5-6 or omniroute/nvidia-free."
+            "description": "Full model id, for example claude-sonnet-5-6. Normally leave out (or \"auto\") so the plugin picks the first free lane that fits; give it only to force a model."
           },
           "brief": {
             "type": "string",
@@ -288,7 +286,7 @@
     {
       "name": "orca_lanes",
       "displayName": "List Orca lanes",
-      "description": "Read only. The lanes per role in order (lane number = preference), busy or free, and today's launches against each provider's daily limit (resets 00:00 UTC). Give purpose (and for review, QA or security the task and reviews) to see which free lanes fit that launch. Use the lowest-numbered free lane that fits.",
+      "description": "Read only. The lanes per role in order (lane number = preference; backup lanes marked), busy or free, and today's launches against each provider's daily limit (resets 00:00 UTC). With purpose (and for review, QA or security the task and reviews) it shows which lane orca_worker_launch would auto-pick now and why other lanes don't fit. You don't need it before launching: leave agent and model out of orca_worker_launch and the plugin picks.",
       "parametersSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -598,6 +596,10 @@
                 "model": {
                   "type": "string",
                   "description": "agent:model of a listed model, e.g. codex:codex-smart."
+                },
+                "backup": {
+                  "type": "boolean",
+                  "description": "Backup lane: used only when no main lane of the role has a model allowed for the work (role, data rule, independence, daily limit). Busy main lanes do not open it."
                 }
               }
             }
@@ -614,6 +616,10 @@
                 "model": {
                   "type": "string",
                   "description": "agent:model of a listed model, e.g. codex:codex-smart."
+                },
+                "backup": {
+                  "type": "boolean",
+                  "description": "Backup lane: used only when no main lane of the role has a model allowed for the work (role, data rule, independence, daily limit). Busy main lanes do not open it."
                 }
               }
             }
@@ -630,6 +636,10 @@
                 "model": {
                   "type": "string",
                   "description": "agent:model of a listed model, e.g. codex:codex-smart."
+                },
+                "backup": {
+                  "type": "boolean",
+                  "description": "Backup lane: used only when no main lane of the role has a model allowed for the work (role, data rule, independence, daily limit). Busy main lanes do not open it."
                 }
               }
             }
@@ -646,6 +656,10 @@
                 "model": {
                   "type": "string",
                   "description": "agent:model of a listed model, e.g. codex:codex-smart."
+                },
+                "backup": {
+                  "type": "boolean",
+                  "description": "Backup lane: used only when no main lane of the role has a model allowed for the work (role, data rule, independence, daily limit). Busy main lanes do not open it."
                 }
               }
             }
@@ -662,6 +676,10 @@
                 "model": {
                   "type": "string",
                   "description": "agent:model of a listed model, e.g. codex:codex-smart."
+                },
+                "backup": {
+                  "type": "boolean",
+                  "description": "Backup lane: used only when no main lane of the role has a model allowed for the work (role, data rule, independence, daily limit). Busy main lanes do not open it."
                 }
               }
             }

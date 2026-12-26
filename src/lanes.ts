@@ -49,7 +49,7 @@ export interface DailyLimitStatus {
 }
 export interface RoleLaneStatus {
   role: Role; label: string;
-  lanes: { n: number; key: string; model: string; agent: string; providerName: string;
+  lanes: { n: number; key: string; model: string; agent: string; providerName: string; backup: boolean;
     /** null when free, or when the CLI could not be read (then known is false). */
     busy: { task: string; issueId: string; workerId: string } | null }[];
   /** Running workers of the role without a lane (lanes changed since they started). */
@@ -142,7 +142,7 @@ export function summarise(s: Settings, companyId: string, open: WorkerRow[], age
     role, label: ROLE_LABELS[role], overflow: ok ? occ[role].overflow.length : 0,
     lanes: occ[role].slots.map((x) => {
       const m = byKey.get(x.model);
-      return { n: x.n, key: x.model, model: m?.model ?? x.model, agent: m?.agent ?? x.model.split(':')[0]!, providerName: m ? providerOf(s, m.provider)?.name ?? m.provider : '?',
+      return { n: x.n, backup: x.backup, key: x.model, model: m?.model ?? x.model, agent: m?.agent ?? x.model.split(':')[0]!, providerName: m ? providerOf(s, m.provider)?.name ?? m.provider : '?',
         busy: ok && x.worker ? { task: x.worker.issueIdentifier, issueId: x.worker.issueId, workerId: x.worker.id } : null };
     }),
   }));

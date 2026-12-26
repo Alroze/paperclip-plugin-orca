@@ -172,8 +172,8 @@ describe('role lanes', () => {
     const h = multi({ lanes: L });
     const a = await launch(h, { ...NV, worktree: '/wt/a' });
     assert.equal((a.data as { lane: number }).lane, 2);
-    assert.match(a.content!, /in development lane 2/);
-    assert.match(h.comments.at(-1)!.body, /- Lane: development lane 2, omniroute\/nvidia-free/);
+    assert.match(a.content!, /\(requested development lane 2\)/);
+    assert.match(h.comments.at(-1)!.body, /- Lane: requested development lane 2, omniroute\/nvidia-free/);
     assert.equal(h.store.workers[0]!.lane, 2);
     assert.equal(((await launch(h, { ...NV, worktree: '/wt/b' })).data as { lane: number }).lane, 3);
     const e = (await launch(h, { ...NV, worktree: '/wt/c' })).error!;
@@ -249,12 +249,12 @@ describe('lanes page and orca_lanes', () => {
     const h = multi({ lanes: lanes({ implement: [{ model: 'codex:codex-smart' }, ...n('opencode:omniroute/nvidia-free', 2)] }), providers: withLimits({ openai: { implement: 1 } }) });
     await launch(h, { ...NV, worktree: '/wt/a' });
     const all = await h.svc.ops.lanes({}, RUN);
-    assert.match(all.content!, /Use the lowest-numbered free lane that fits/);
+    assert.match(all.content!, /the plugin picks the first free lane that fits/);
     assert.match(all.content!, /lane 2 {2}omniroute\/nvidia-free \(opencode, NVIDIA\) {2}busy: ALR-123/);
     assert.match(all.content!, /daily limit OpenAI: 0 of 1 today/);
     await launch(h, { ...CODEX, worktree: '/wt/b' });
     const fit = await h.svc.ops.lanes({ purpose: 'implement', data: 'sensitive' }, RUN);
-    assert.match(fit.content!, /lane 3 {2}omniroute\/nvidia-free .* free {2}does not fit: not allowed for this launch/);
+    assert.match(fit.content!, /lane 3 {2}omniroute\/nvidia-free .* free {2}does not fit: refuses sensitive data/);
     assert.match(fit.content!, /lane 1 {2}codex-smart .* busy: ALR-123/);
     assert.match((await h.svc.ops.lanes({ purpose: 'nope' }, RUN)).error!, /purpose must be one of/);
   });
