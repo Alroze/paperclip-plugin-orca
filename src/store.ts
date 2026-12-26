@@ -24,6 +24,41 @@ export interface Store {
   close(id: string, status: 'finished' | 'expired' | 'removed', outcome: string, nowMs: number, lastState?: string): Promise<boolean>;
   /** Puts a watch closed by this process back to active (the comment could not be posted). */
   reopen(id: string): Promise<void>;
+
+  // ---- workers ----
+  insertWorker(w: WorkerRow): Promise<void>;
+  /** Open workers (not closed) when `open`, optionally for one task; all rows otherwise. */
+  listWorkers(companyId: string | undefined, o?: { open?: boolean; issueId?: string }): Promise<WorkerRow[]>;
+  updateWorker(id: string, patch: WorkerPatch): Promise<void>;
+  /** Claims an open worker for closing. False when another tick holds a claim younger than staleMs. */
+  claimWorkerClose(id: string, nowMs: number, staleMs: number): Promise<boolean>;
+  finishWorkerClose(id: string, reason: string, nowMs: number): Promise<void>;
+  releaseWorkerClose(id: string): Promise<void>;
+  /** The watch fired for this worker's watch id; starts the collect/close clock. */
+  markFired(watchId: string, nowMs: number): Promise<void>;
+
+  // ---- worktrees ----
+  /** Records a worktree for a task; the same open path in a company is kept as is. Returns the row. */
+  upsertWorktree(w: WorktreeRow): Promise<WorktreeRow>;
+  listWorktrees(companyId: string | undefined, o?: { open?: boolean; issueId?: string }): Promise<WorktreeRow[]>;
+  deferWorktree(id: string, nextCheckMs: number): Promise<void>;
+  claimWorktreeRemove(id: string, nowMs: number, staleMs: number): Promise<boolean>;
+  finishWorktreeRemove(id: string, reason: string, nowMs: number): Promise<void>;
+  releaseWorktreeRemove(id: string): Promise<void>;
+}
+
+export interface WorkerRow {
+  id: string; companyId: string; issueId: string; issueIdentifier: string; agentId: string; runId: string | null;
+  source: 'launched' | 'watched'; agentKind: string | null; model: string | null; rule: string | null; dataClass: string | null;
+  worktree: string | null; repo: string | null; terminalHandle: string | null; sessionId: string | null; watchId: string | null;
+  launchedAt: number; collectedAt: number | null; firedAt: number | null; missCount: number;
+  closingAt: number | null; closedAt: number | null; closeReason: string | null;
+}
+export type WorkerPatch = Partial<Pick<WorkerRow, 'worktree' | 'repo' | 'terminalHandle' | 'sessionId' | 'watchId' | 'launchedAt' | 'collectedAt' | 'firedAt' | 'missCount' | 'closedAt' | 'closeReason' | 'agentId' | 'runId' | 'agentKind' | 'model'>>;
+
+export interface WorktreeRow {
+  id: string; companyId: string; issueId: string; issueIdentifier: string; agentId: string; repo: string | null; name: string | null; path: string;
+  createdByPlugin: boolean; createdAt: number; nextCheckAt: number | null; removingAt: number | null; removedAt: number | null; removeReason: string | null;
 }
 
 const ms = (v: unknown): number | null => (v === null || v === undefined ? null : new Date(v as string).getTime());
@@ -35,6 +70,30 @@ export function fromRow(r: Record<string, unknown>): WatchRow {
     runId: (r.run_id as string | null) ?? null, kind: r.kind as WatchRow['kind'], sessionId: (r.session_id as string | null) ?? null, worktree: (r.worktree as string | null) ?? null,
     target: String(r.target), verify: String(r.verify), createdAt: ms(r.created_at) ?? 0, lastState: (r.last_state as string | null) ?? null,
     missCount: Number(r.miss_count), notWorkingCount: Number(r.not_working_count), status: r.status as WatchRow['status'], finishedAt: ms(r.finished_at), outcome: (r.outcome as string | null) ?? null,
+  };
+}
+
+const WORKER_COLS: Record<keyof WorkerPatch, string> = {
+  worktree: 'worktree', repo: 'repo', terminalHandle: 'terminal_handle', sessionId: 'session_id', watchId: 'watch_id', launchedAt: 'launched_at',
+  collectedAt: 'collected_at', firedAt: 'fired_at', missCount: 'miss_count', closedAt: 'closed_at', closeReason: 'close_reason', agentId: 'agent_id',
+  runId: 'run_id', agentKind: 'agent_kind', model: 'model',
+};
+const TS_COLS = new Set(['launched_at', 'collected_at', 'fired_at', 'closed_at']);
+
+export function workerFromRow(r: Record<string, unknown>): WorkerRow {
+  const t = (k: string) => (r[k] === null || r[k] === undefined ? null : String(r[k]));
+  return {
+    id: String(r.id), companyId: String(r.company_id), issueId: String(r.issue_id), issueIdentifier: String(r.issue_identifier), agentId: String(r.agent_id), runId: t('run_id'),
+    source: r.source as WorkerRow['source'], agentKind: t('agent_kind'), model: t('model'), rule: t('rule'), dataClass: t('data_class'), worktree: t('worktree'), repo: t('repo'),
+    terminalHandle: t('terminal_handle'), sessionId: t('session_id'), watchId: t('watch_id'), launchedAt: ms(r.launched_at) ?? 0, collectedAt: ms(r.collected_at), firedAt: ms(r.fired_at),
+    missCount: Number(r.miss_count), closingAt: ms(r.closing_at), closedAt: ms(r.closed_at), closeReason: t('close_reason'),
+  };
+}
+export function worktreeFromRow(r: Record<string, unknown>): WorktreeRow {
+  const t = (k: string) => (r[k] === null || r[k] === undefined ? null : String(r[k]));
+  return {
+    id: String(r.id), companyId: String(r.company_id), issueId: String(r.issue_id), issueIdentifier: String(r.issue_identifier), agentId: String(r.agent_id), repo: t('repo'), name: t('name'),
+    path: String(r.path), createdByPlugin: r.created_by_plugin === true, createdAt: ms(r.created_at) ?? 0, nextCheckAt: ms(r.next_check_at), removingAt: ms(r.removing_at), removedAt: ms(r.removed_at), removeReason: t('remove_reason'),
   };
 }
 
@@ -98,5 +157,86 @@ export class PgStore implements Store {
 
   async reopen(id: string): Promise<void> {
     await this.db.execute(`UPDATE ${NS}.watch SET status='active', outcome=NULL, finished_at=NULL WHERE id=$1::uuid AND status IN ('finished','expired')`, [id]);
+  }
+
+  // ---- workers ----
+  async insertWorker(w: WorkerRow): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO ${NS}.worker (id,company_id,issue_id,issue_identifier,agent_id,run_id,source,agent_kind,model,rule,data_class,worktree,repo,terminal_handle,session_id,watch_id,launched_at,miss_count)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,0)`,
+      [w.id, w.companyId, w.issueId, w.issueIdentifier, w.agentId, w.runId, w.source, w.agentKind, w.model, w.rule, w.dataClass, w.worktree, w.repo, w.terminalHandle, w.sessionId, w.watchId, iso(w.launchedAt)]);
+  }
+  async listWorkers(companyId: string | undefined, o: { open?: boolean; issueId?: string } = {}): Promise<WorkerRow[]> {
+    const where: string[] = []; const params: unknown[] = [];
+    if (companyId) { params.push(companyId); where.push(`company_id=$${params.length}`); }
+    if (o.issueId) { params.push(o.issueId); where.push(`issue_id=$${params.length}`); }
+    if (o.open) where.push('closed_at IS NULL');
+    const rows = await this.db.query(`SELECT * FROM ${NS}.worker ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY launched_at`, params);
+    return rows.map(workerFromRow);
+  }
+  async updateWorker(id: string, patch: WorkerPatch): Promise<void> {
+    const sets: string[] = []; const params: unknown[] = [id];
+    for (const [k, v] of Object.entries(patch) as [keyof WorkerPatch, unknown][]) {
+      const col = WORKER_COLS[k];
+      if (!col) throw new Error(`unknown worker column ${String(k)}`);
+      params.push(TS_COLS.has(col) && typeof v === 'number' ? iso(v) : v ?? null);
+      sets.push(`${col}=$${params.length}`);
+    }
+    if (sets.length) await this.db.execute(`UPDATE ${NS}.worker SET ${sets.join(', ')} WHERE id=$1::uuid`, params);
+  }
+  async claimWorkerClose(id: string, nowMs: number, staleMs: number): Promise<boolean> {
+    const n = await this.db.execute(
+      `UPDATE ${NS}.worker SET closing_at=$2 WHERE id=$1::uuid AND closed_at IS NULL AND (closing_at IS NULL OR closing_at < $3)`,
+      [id, iso(nowMs), iso(nowMs - staleMs)]);
+    return n.rowCount > 0;
+  }
+  async finishWorkerClose(id: string, reason: string, nowMs: number): Promise<void> {
+    await this.db.execute(`UPDATE ${NS}.worker SET closed_at=$2, close_reason=$3, closing_at=NULL WHERE id=$1::uuid`, [id, iso(nowMs), reason]);
+  }
+  async releaseWorkerClose(id: string): Promise<void> {
+    await this.db.execute(`UPDATE ${NS}.worker SET closing_at=NULL WHERE id=$1::uuid AND closed_at IS NULL`, [id]);
+  }
+  async markFired(watchId: string, nowMs: number): Promise<void> {
+    await this.db.execute(`UPDATE ${NS}.worker SET fired_at=$2 WHERE watch_id=$1::uuid AND closed_at IS NULL`, [watchId, iso(nowMs)]);
+  }
+
+  // ---- worktrees ----
+  async upsertWorktree(w: WorktreeRow): Promise<WorktreeRow> {
+    const find = async () => (await this.db.query(`SELECT * FROM ${NS}.worktree WHERE company_id=$1 AND path=$2 AND removed_at IS NULL`, [w.companyId, w.path]))[0];
+    const hit = await find();
+    if (hit) return worktreeFromRow(hit);
+    try {
+      await this.db.execute(
+        `INSERT INTO ${NS}.worktree (id,company_id,issue_id,issue_identifier,agent_id,repo,name,path,created_by_plugin,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [w.id, w.companyId, w.issueId, w.issueIdentifier, w.agentId, w.repo, w.name, w.path, w.createdByPlugin, iso(w.createdAt)]);
+    } catch (e) {
+      const again = await find();
+      if (again) return worktreeFromRow(again);
+      throw e;
+    }
+    return w;
+  }
+  async listWorktrees(companyId: string | undefined, o: { open?: boolean; issueId?: string } = {}): Promise<WorktreeRow[]> {
+    const where: string[] = []; const params: unknown[] = [];
+    if (companyId) { params.push(companyId); where.push(`company_id=$${params.length}`); }
+    if (o.issueId) { params.push(o.issueId); where.push(`issue_id=$${params.length}`); }
+    if (o.open) where.push('removed_at IS NULL');
+    const rows = await this.db.query(`SELECT * FROM ${NS}.worktree ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at`, params);
+    return rows.map(worktreeFromRow);
+  }
+  async deferWorktree(id: string, nextCheckMs: number): Promise<void> {
+    await this.db.execute(`UPDATE ${NS}.worktree SET next_check_at=$2 WHERE id=$1::uuid`, [id, iso(nextCheckMs)]);
+  }
+  async claimWorktreeRemove(id: string, nowMs: number, staleMs: number): Promise<boolean> {
+    const n = await this.db.execute(
+      `UPDATE ${NS}.worktree SET removing_at=$2 WHERE id=$1::uuid AND removed_at IS NULL AND (removing_at IS NULL OR removing_at < $3)`,
+      [id, iso(nowMs), iso(nowMs - staleMs)]);
+    return n.rowCount > 0;
+  }
+  async finishWorktreeRemove(id: string, reason: string, nowMs: number): Promise<void> {
+    await this.db.execute(`UPDATE ${NS}.worktree SET removed_at=$2, remove_reason=$3, removing_at=NULL WHERE id=$1::uuid`, [id, iso(nowMs), reason]);
+  }
+  async releaseWorktreeRemove(id: string): Promise<void> {
+    await this.db.execute(`UPDATE ${NS}.worktree SET removing_at=NULL WHERE id=$1::uuid AND removed_at IS NULL`, [id]);
   }
 }

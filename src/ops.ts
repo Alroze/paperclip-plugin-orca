@@ -1,0 +1,406 @@
+// Worker and worktree operations: launch, read, send, close, list, worktree create/remove, and the automatic cleanup.
+// Claim-before-act everywhere a second tick or tool call could repeat a destructive step.
+import type { OrcaCli } from './cli.ts';
+import type { Settings } from './config.ts';
+import { checkLaunch, needsNoSensitiveLine, NO_SENSITIVE_LINE, ruleKey } from './policy.ts';
+import { worktreePath, type OrcaAgent } from './orca.ts';
+import type { OrcaService, RunCtx, ToolOut, IssueInfo } from './service.ts';
+import type { WorkerRow, WorktreeRow } from './store.ts';
+
+const CLOSED = new Set(['done', 'cancelled']);
+const HOUR = 3_600_000;
+/** A claim older than this is taken to belong to a crashed tick and may be claimed again. */
+const STALE_CLAIM_MS = 10 * 60_000;
+/** After a worktree fails a removal check it is looked at again after this long. */
+const RECHECK_MS = 10 * 60_000;
+const MAX_REMOVALS_PER_TICK = 3;
+const READ_LIMIT = 6000;
+const STARTING_GRACE_MS = 10 * 60_000;
+
+const fail = (error: string): ToolOut => ({ error });
+const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+const err = (e: unknown) => String(e instanceof Error ? e.message : e).slice(0, 250);
+const isAbs = (p: string) => p.startsWith('/');
+const utc = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+
+export class Ops {
+  readonly svc: OrcaService;
+  private launchChain: Promise<unknown> = Promise.resolve();
+  private cleaning = false;
+  constructor(svc: OrcaService) { this.svc = svc; }
+  private get d() { return this.svc.d; }
+
+  // ---- shared helpers ----------------------------------------------------------------------------------------------
+
+  /** Resolves the task and checks the caller is its current assignee and it is still open. */
+  private async ownTask(taskRef: string, run: RunCtx, what: string): Promise<{ issue: IssueInfo } | { error: string }> {
+    if (!taskRef) return { error: 'task is required (identifier like ALR-123 or an issue UUID).' };
+    const issue = await this.svc.issue(taskRef, run.companyId);
+    if (!issue) return { error: `Task ${taskRef} was not found in your company.` };
+    if (issue.assigneeAgentId !== run.agentId) return { error: `Only the current assignee of ${issue.identifier} may ${what}.` };
+    if (CLOSED.has(issue.status)) return { error: `${issue.identifier} is ${issue.status}.` };
+    return { issue };
+  }
+
+  private async comment(w: { issueId: string; companyId: string; issueIdentifier: string }, body: string): Promise<void> {
+    try { await this.d.issues.comment(w.issueId, body, w.companyId); }
+    catch (e) { this.d.log.warn('task comment failed', { task: w.issueIdentifier, error: err(e) }); }
+  }
+
+  /** Finds a tracked worker by session id, terminal handle or worker id. */
+  private async findWorker(companyId: string, ref: string, openOnly: boolean): Promise<WorkerRow | null> {
+    const rows = await this.d.store.listWorkers(companyId, { open: openOnly });
+    return rows.find((w) => w.sessionId === ref || w.terminalHandle === ref || w.id === ref) ?? null;
+  }
+
+  /** Binds a launched or watched worker to its Orca session once the agent has reported to Orca. */
+  private bindSession(w: WorkerRow, agents: OrcaAgent[], all: WorkerRow[]): OrcaAgent | null {
+    if (w.sessionId) return agents.find((a) => a.orcaSessionId === w.sessionId) ?? null;
+    if (!w.worktree) return null;
+    const taken = new Set(all.filter((x) => x.sessionId && x.closedAt === null).map((x) => x.sessionId));
+    const cands = agents.filter((a) => !taken.has(a.orcaSessionId) && (isAbs(w.worktree!) ? worktreePath(a) === w.worktree : a.workspace === w.worktree)
+      && (!w.agentKind || a.agent === w.agentKind) && (a.updatedAt ?? 0) >= w.launchedAt - 120_000);
+    return cands.length === 1 ? cands[0]! : null;
+  }
+
+  // ---- watched workers (from orca_watch_add) -----------------------------------------------------------------------
+
+  async trackWatched(issue: IssueInfo, run: RunCtx, kind: 'session' | 'worktree', target: string, watchId: string): Promise<void> {
+    const now = this.d.now();
+    const open = await this.d.store.listWorkers(run.companyId, { open: true, issueId: issue.id });
+    const hit = open.find((w) => (kind === 'session' ? w.sessionId === target : w.worktree === target));
+    if (hit) { await this.d.store.updateWorker(hit.id, { watchId, firedAt: null, collectedAt: null, agentId: run.agentId, runId: run.runId || null, missCount: 0 }); return; }
+    await this.d.store.insertWorker(blankWorker({
+      id: this.d.uuid(), companyId: run.companyId, issueId: issue.id, issueIdentifier: issue.identifier, agentId: run.agentId, runId: run.runId || null, source: 'watched',
+      worktree: kind === 'worktree' ? target : null, sessionId: kind === 'session' ? target : null, watchId, launchedAt: now,
+    }));
+  }
+
+  // ---- tools -------------------------------------------------------------------------------------------------------
+
+  async worktreeCreate(params: unknown, run: RunCtx): Promise<ToolOut> {
+    const p = (params ?? {}) as Record<string, unknown>;
+    const repo = str(p.repo), name = str(p.name), base = str(p.base);
+    if (!repo || !name) return fail('repo and name are required.');
+    const t = await this.ownTask(str(p.task), run, 'create worktrees for it');
+    if ('error' in t) return fail(t.error);
+    const open = await this.d.store.listWorktrees(run.companyId, { open: true, issueId: t.issue.id });
+    const reuse = open.find((w) => w.createdByPlugin && w.name === name && w.repo === repo);
+    if (reuse) return { content: `Reusing worktree ${reuse.path} for ${t.issue.identifier}.`, data: { path: reuse.path, reused: true } };
+    const s = await this.d.settings(run.companyId);
+    let created;
+    try { created = await this.d.cli(s).worktreeCreate({ repo, name, ...(base ? { base } : {}) }); }
+    catch (e) { return fail(`Orca could not create the worktree: ${err(e)}`); }
+    await this.d.store.upsertWorktree({ id: this.d.uuid(), companyId: run.companyId, issueId: t.issue.id, issueIdentifier: t.issue.identifier, agentId: run.agentId, repo, name, path: created.path,
+      createdByPlugin: true, createdAt: this.d.now(), nextCheckAt: null, removingAt: null, removedAt: null, removeReason: null });
+    this.d.log.info('worktree created', { task: t.issue.identifier, path: created.path });
+    return { content: `Created worktree ${created.path} for ${t.issue.identifier}. Launch a worker in it with orca_worker_launch.`, data: { path: created.path, branch: created.branch ?? null, reused: false } };
+  }
+
+  async launch(params: unknown, run: RunCtx): Promise<ToolOut> {
+    // One launch at a time, so two concurrent calls cannot both pass the lane cap.
+    const next = this.launchChain.then(() => this.doLaunch(params, run), () => this.doLaunch(params, run));
+    this.launchChain = next.catch(() => undefined);
+    return next;
+  }
+
+  private async doLaunch(params: unknown, run: RunCtx): Promise<ToolOut> {
+    const p = (params ?? {}) as Record<string, unknown>;
+    const agent = str(p.agent), model = str(p.model), brief = str(p.brief), data = str(p.data), verify = str(p.verify), wt = str(p.worktree);
+    if (!agent || !model || !brief || !verify || !wt) return fail('worktree, agent, model, brief, data and verify are all required.');
+    const t = await this.ownTask(str(p.task), run, 'launch workers for it');
+    if ('error' in t) return fail(t.error);
+    const s = await this.d.settings(run.companyId);
+    const check = checkLaunch(s, agent, model, data);
+    if (!check.ok) return fail(check.error);
+    const cli = this.d.cli(s);
+    let agents: OrcaAgent[], trees;
+    try { agents = await cli.list(); trees = await cli.worktrees(); } catch (e) { return fail(`The Orca CLI failed, nothing was launched: ${err(e)}`); }
+    const tree = trees.find((x) => x.path === wt) ?? (() => { const m = trees.filter((x) => x.displayName === wt); return m.length === 1 ? m[0] : undefined; })();
+    if (!tree) return fail(`Worktree "${wt}" is not an Orca worktree. Create one with orca_worktree_create, or pass the exact path.`);
+
+    const open = await this.d.store.listWorkers(run.companyId, { open: true });
+    const now = this.d.now();
+    const rule = check.rule;
+    if (rule.maxConcurrent) {
+      const running = open.filter((w) => w.source === 'launched' && w.rule === ruleKey(rule) && this.isRunning(w, agents, now)).length;
+      if (running >= rule.maxConcurrent) return fail(`Lane full: ${running} of ${rule.maxConcurrent} ${rule.model} workers are running company-wide. Wait for one to finish; check orca_workers_list.`);
+    }
+    const busy = agents.find((a) => worktreePath(a) === tree.path && a.state === 'working');
+    if (busy) return fail(`A worker (${busy.orcaSessionId}) is still working in ${tree.path}. Wait for it, or use another worktree.`);
+
+    const full = needsNoSensitiveLine(s, model) ? `${brief}\n\n${NO_SENSITIVE_LINE}` : brief;
+    const w = blankWorker({ id: this.d.uuid(), companyId: run.companyId, issueId: t.issue.id, issueIdentifier: t.issue.identifier, agentId: run.agentId, runId: run.runId || null, source: 'launched',
+      agentKind: agent, model, rule: ruleKey(rule), dataClass: data, worktree: tree.path, repo: tree.displayName ?? null, launchedAt: now });
+    await this.d.store.insertWorker(w);
+    let launched;
+    try { launched = await cli.launch({ agent, model, worktree: tree.path, prompt: full }); }
+    catch (e) {
+      await this.d.store.finishWorkerClose(w.id, 'launch_failed', this.d.now());
+      return fail(`The launch failed; nothing is running: ${err(e)}`);
+    }
+    const reg = await this.svc.registerWatch(t.issue, run, 'worktree', tree.path, verify);
+    await this.d.store.updateWorker(w.id, { terminalHandle: launched.handle, watchId: reg.id });
+    await this.d.store.upsertWorktree({ id: this.d.uuid(), companyId: run.companyId, issueId: t.issue.id, issueIdentifier: t.issue.identifier, agentId: run.agentId, repo: null, name: tree.displayName ?? null, path: tree.path,
+      createdByPlugin: false, createdAt: now, nextCheckAt: null, removingAt: null, removedAt: null, removeReason: null });
+
+    // A terminal agent gets its session id once it reports to Orca, usually within seconds.
+    let session: string | null = null;
+    for (let i = 0; i < 4 && !session; i++) {
+      await this.d.sleep(i === 0 ? 1500 : 2000);
+      try {
+        const fresh = await cli.list();
+        const a = this.bindSession({ ...w, terminalHandle: launched.handle }, fresh, await this.d.store.listWorkers(run.companyId, { open: true }));
+        if (a) { session = a.orcaSessionId; await this.d.store.updateWorker(w.id, { sessionId: session }); }
+      } catch { break; }
+    }
+    await this.comment({ issueId: t.issue.id, companyId: run.companyId, issueIdentifier: t.issue.identifier }, [
+      `**Orca worker launched** (automated Orca bridge, ${utc(now)} UTC)`,
+      `- Worker: \`${agent}\` model \`${model}\` (${data === 'sensitive' ? 'sensitive data lane' : 'code lane'}), terminal \`${launched.handle ?? '?'}\`${session ? `, session \`${session}\`` : ''}`,
+      `- Worktree: \`${tree.path}\``,
+      `- To verify: ${verify}`,
+      `You will be woken when it finishes (watch ${reg.id}).`,
+    ].join('\n'));
+    this.d.log.info('worker launched', { task: t.issue.identifier, agent, model, worktree: tree.path, handle: launched.handle, session });
+    return {
+      content: `Launched ${agent} ${model} in ${tree.path}${session ? `, session ${session}` : ' (its session id appears in orca_workers_list once the worker has started)'}. Watch ${reg.id} registered. Set your 4-hour backstop monitor now and end this run.`,
+      data: { workerId: w.id, sessionId: session, terminalHandle: launched.handle, watchId: reg.id, worktree: tree.path },
+    };
+  }
+
+  /** A launched worker counts against its lane while it works, or while it has not reported yet and was launched recently. */
+  private isRunning(w: WorkerRow, agents: OrcaAgent[], now: number): boolean {
+    const a = w.sessionId ? agents.find((x) => x.orcaSessionId === w.sessionId) : undefined;
+    if (a) return a.state === 'working';
+    if (w.sessionId) return false;
+    return now - w.launchedAt < STARTING_GRACE_MS;
+  }
+
+  async read(params: unknown, run: RunCtx): Promise<ToolOut> {
+    const ref = str((params as Record<string, unknown> | undefined)?.session);
+    if (!ref) return fail('session is required.');
+    const w = await this.findWorker(run.companyId, ref, false);
+    if (!w) return fail('That session is not one the plugin launched or watched in your company.');
+    if (!w.sessionId) return fail('The worker has not reported to Orca yet, so it has no result. Try again after it has started.');
+    const s = await this.d.settings(run.companyId);
+    let text: string;
+    try { text = await this.d.cli(s).read(w.sessionId); } catch (e) { return fail(`Could not read the worker: ${err(e)}`); }
+    await this.d.store.updateWorker(w.id, { collectedAt: this.d.now() });
+    const cut = text.length > READ_LIMIT;
+    return { content: `${cut ? text.slice(0, READ_LIMIT) + '\n[truncated]' : text}`, data: { sessionId: w.sessionId, task: w.issueIdentifier, collected: true, truncated: cut } };
+  }
+
+  async send(params: unknown, run: RunCtx): Promise<ToolOut> {
+    const p = (params ?? {}) as Record<string, unknown>;
+    const ref = str(p.session), message = str(p.message), verify = str(p.verify);
+    if (!ref || !message || !verify) return fail('session, message and verify are required.');
+    const w = await this.findWorker(run.companyId, ref, true);
+    if (!w) return fail('That session is not an open worker the plugin launched or watched in your company.');
+    const t = await this.ownTask(w.issueId, run, 'send follow-up work for it');
+    if ('error' in t) return fail(t.error);
+    if (!w.sessionId) return fail('The worker has not reported to Orca yet; wait until it has started.');
+    const s = await this.d.settings(run.companyId);
+    const cli = this.d.cli(s);
+    let agents: OrcaAgent[];
+    try { agents = await cli.list(); } catch (e) { return fail(`The Orca CLI failed, nothing was sent: ${err(e)}`); }
+    const a = agents.find((x) => x.orcaSessionId === w.sessionId);
+    if (!a) return fail('The worker is no longer listed in Orca (closed). Launch a new worker instead.');
+    if (a.state === 'working') return fail('The worker is still working. Wait for it to finish before sending more.');
+    let handle: string | null = null;
+    if (a.kind !== 'chat') {
+      handle = await this.handleFor(cli, a, w);
+      if (!handle) return fail('Could not find the worker\'s terminal in Orca.');
+    }
+    try { await cli.send({ handle, session: w.sessionId, subject: `Follow-up for ${t.issue.identifier}`, text: message }); }
+    catch (e) { return fail(`Orca refused the message: ${err(e)}`); }
+    const target = w.watchId ? (await this.d.store.get(run.companyId, w.watchId)) : null;
+    const kind = target?.kind ?? 'session';
+    const reg = await this.svc.registerWatch(t.issue, run, kind, target?.target ?? w.sessionId, verify);
+    await this.d.store.updateWorker(w.id, { watchId: reg.id, firedAt: null, collectedAt: null, missCount: 0 });
+    this.d.log.info('worker follow-up sent', { task: t.issue.identifier, session: w.sessionId, watchId: reg.id });
+    return { content: `Sent. Watch ${reg.id} re-registered; you will be woken when the worker finishes. Set your 4-hour backstop monitor and end this run.`, data: { watchId: reg.id } };
+  }
+
+  async close(params: unknown, run: RunCtx): Promise<ToolOut> {
+    const ref = str((params as Record<string, unknown> | undefined)?.session);
+    if (!ref) return fail('session is required.');
+    const w = await this.findWorker(run.companyId, ref, true);
+    if (!w) return fail('That session is not an open worker the plugin launched or watched in your company.');
+    const t = await this.ownTask(w.issueId, run, 'close its workers');
+    if ('error' in t) return fail(t.error);
+    const s = await this.d.settings(run.companyId);
+    const cli = this.d.cli(s);
+    let agents: OrcaAgent[];
+    try { agents = await cli.list(); } catch (e) { return fail(`The Orca CLI failed, nothing was closed: ${err(e)}`); }
+    const a = w.sessionId ? agents.find((x) => x.orcaSessionId === w.sessionId) : undefined;
+    if (a?.state === 'working') return fail('The worker is still working; it cannot be closed.');
+    if (!a && !w.sessionId) return fail('The worker has not reported to Orca yet; wait until it has started.');
+    const r = await this.closeWorker(w, a ?? null, cli, 'closed_by_agent');
+    return r === 'closed' ? { content: `Closed ${w.sessionId}. Its worktree stays until its branch is merged and clean.` } : fail(r);
+  }
+
+  /** Claims and closes one worker session. Returns 'closed' or a reason it was not. */
+  private async closeWorker(w: WorkerRow, a: OrcaAgent | null, cli: OrcaCli, reason: string): Promise<string> {
+    if (!(await this.d.store.claimWorkerClose(w.id, this.d.now(), STALE_CLAIM_MS))) return 'Another close is already in progress.';
+    try {
+      if (a && a.kind === 'chat') { await this.d.store.finishWorkerClose(w.id, 'chat_left_open', this.d.now()); return 'closed'; }
+      if (a) {
+        const handle = await this.handleFor(cli, a, w);
+        if (handle) await cli.closeTerminal(handle);
+      }
+      await this.d.store.finishWorkerClose(w.id, reason, this.d.now());
+      this.d.log.info('worker session closed', { task: w.issueIdentifier, session: w.sessionId, reason });
+      return 'closed';
+    } catch (e) {
+      await this.d.store.releaseWorkerClose(w.id);
+      return `Orca could not close it: ${err(e)}`;
+    }
+  }
+
+  /** The terminal handle of an agent: joined through its pane key, else the handle recorded at launch if Orca still lists it. */
+  private async handleFor(cli: OrcaCli, a: OrcaAgent, w: WorkerRow): Promise<string | null> {
+    const terms = await cli.terminals();
+    const [tab, leaf] = (a.paneKey ?? '').split(':');
+    const byPane = tab && leaf ? terms.find((t) => t.tabId === tab && t.leafId === leaf) : undefined;
+    if (byPane) return byPane.handle;
+    return w.terminalHandle && terms.some((t) => t.handle === w.terminalHandle) ? w.terminalHandle : null;
+  }
+
+  async workersList(params: unknown, run: RunCtx): Promise<ToolOut> {
+    const taskRef = str((params as Record<string, unknown> | undefined)?.task);
+    let issueId: string | undefined;
+    if (taskRef) {
+      const issue = await this.svc.issue(taskRef, run.companyId);
+      if (!issue) return fail(`Task ${taskRef} was not found in your company.`);
+      issueId = issue.id;
+    }
+    const workers = await this.d.store.listWorkers(run.companyId, { open: true, issueId });
+    const trees = await this.d.store.listWorktrees(run.companyId, { open: true, issueId });
+    let agents: OrcaAgent[] | null = null;
+    try { agents = await this.d.cli(await this.d.settings(run.companyId)).list(); } catch { /* states shown as unknown */ }
+    const rows = workers.map((w) => ({
+      workerId: w.id, task: w.issueIdentifier, source: w.source, agent: w.agentKind, model: w.model, sessionId: w.sessionId, terminalHandle: w.terminalHandle, worktree: w.worktree,
+      state: agents ? agents.find((a) => a.orcaSessionId === w.sessionId)?.state ?? (w.sessionId ? 'not listed' : 'starting') : 'unknown',
+      collected: w.collectedAt !== null, watchFired: w.firedAt !== null,
+    }));
+    const content = [
+      rows.length ? rows.map((r) => `${r.task}  ${r.agent ?? '?'} ${r.model ?? ''}  session ${r.sessionId ?? '-'}  ${r.state}  ${r.worktree ?? ''}${r.collected ? '  collected' : ''}`).join('\n') : 'No open workers.',
+      trees.length ? `Worktrees:\n${trees.map((x) => `${x.issueIdentifier}  ${x.path}${x.createdByPlugin ? '  (created here)' : ''}`).join('\n')}` : '',
+    ].filter(Boolean).join('\n');
+    return { content, data: { workers: rows, worktrees: trees.map((x) => ({ task: x.issueIdentifier, path: x.path, createdByPlugin: x.createdByPlugin })) } };
+  }
+
+  async worktreeRemove(params: unknown, run: RunCtx): Promise<ToolOut> {
+    const wt = str((params as Record<string, unknown> | undefined)?.worktree);
+    if (!wt) return fail('worktree is required (the path).');
+    const row = (await this.d.store.listWorktrees(run.companyId, { open: true })).find((x) => x.path === wt || x.name === wt);
+    if (!row) return fail('That worktree is not one the plugin created or tracks for a launched or watched worker in your company.');
+    const t = await this.ownTask(row.issueId, run, 'remove its worktrees');
+    if ('error' in t) return fail(t.error);
+    const s = await this.d.settings(run.companyId);
+    const cli = this.d.cli(s);
+    let agents: OrcaAgent[];
+    try { agents = await cli.list(); } catch (e) { return fail(`The Orca CLI failed, nothing was removed: ${err(e)}`); }
+    const r = await this.removeWorktree(row, agents, s, cli, { requireClosedWorkers: false });
+    return r.removed ? { content: `Removed worktree ${row.path} (branch merged into ${r.into}, clean). The local branch is kept.` } : fail(`Not removed: ${r.reason}`);
+  }
+
+  // ---- cleanup (called from the poll job) --------------------------------------------------------------------------
+
+  private async removeWorktree(row: WorktreeRow, agents: OrcaAgent[], s: Settings, cli: OrcaCli,
+    o: { requireClosedWorkers: boolean }): Promise<{ removed: true; into: string } | { removed: false; reason: string; recheckLater?: boolean }> {
+    const { store, git } = { store: this.d.store, git: this.d.git(s) };
+    const workers = (await store.listWorkers(row.companyId)).filter((w) => w.worktree === row.path);
+    if (o.requireClosedWorkers && !workers.length) return { removed: false, reason: 'no worker was launched or watched in it' };
+    if (o.requireClosedWorkers && workers.some((w) => w.closedAt === null)) return { removed: false, reason: 'a worker session is still open' };
+    const live = agents.find((a) => worktreePath(a) === row.path && a.state !== 'done');
+    if (live) return { removed: false, reason: `a worker in it is ${live.state}` };
+    if ((await store.listActive(row.companyId)).some((w) => w.kind === 'worktree' && w.target === row.path)) return { removed: false, reason: 'a watch on it is still active' };
+    const repoName = row.repo ?? '';
+    const main = s.mainBranches[repoName] ? [s.mainBranches[repoName]!] : ['main', 'master'];
+    let verdict;
+    try {
+      if (!(await git.isClean(row.path))) return { removed: false, reason: 'it has uncommitted or untracked changes', recheckLater: true };
+      verdict = await git.mergedIntoMain(row.path, main);
+    } catch (e) { return { removed: false, reason: `git could not check it (${err(e)})`, recheckLater: true }; }
+    if (!verdict.merged) return { removed: false, reason: verdict.reason ?? 'its branch is not merged into main', recheckLater: true };
+    if (!(await store.claimWorktreeRemove(row.id, this.d.now(), STALE_CLAIM_MS))) return { removed: false, reason: 'another removal is in progress' };
+    try {
+      await cli.worktreeRemove(row.path);
+    } catch (e) {
+      await store.releaseWorktreeRemove(row.id);
+      return { removed: false, reason: `Orca refused the removal (${err(e)})`, recheckLater: true };
+    }
+    await store.finishWorktreeRemove(row.id, 'merged_clean', this.d.now());
+    for (const w of workers) if (w.closedAt === null) await store.finishWorkerClose(w.id, 'worktree_removed', this.d.now());
+    this.d.log.info('worktree removed', { task: row.issueIdentifier, path: row.path, into: verdict.into });
+    await this.comment(row, `Orca worktree \`${row.path}\` removed: branch merged into ${verdict.into}, clean. The local branch is kept.`);
+    return { removed: true, into: verdict.into ?? 'main' };
+  }
+
+  /** Called when a watch is closed by the poller. Finished: start the collect/close clock. Closed or expired: stop tracking the worker. */
+  async onWatchEnded(watchId: string, outcome: string): Promise<void> {
+    const now = this.d.now();
+    if (outcome === 'finished') { await this.d.store.markFired(watchId, now); return; }
+    if (outcome === 'closed' || outcome === 'expired') {
+      for (const w of await this.d.store.listWorkers(undefined, { open: true })) if (w.watchId === watchId) await this.d.store.finishWorkerClose(w.id, `watch_${outcome}`, now);
+    }
+  }
+
+  /** Session and worktree cleanup for one tick. Needs the Orca agent list from this tick. */
+  async cleanup(agents: OrcaAgent[]): Promise<void> {
+    if (this.cleaning) return;
+    this.cleaning = true;
+    try {
+      const now = this.d.now();
+      const sCache = new Map<string, Settings>();
+      const settings = async (c: string) => { let s = sCache.get(c); if (!s) { s = await this.d.settings(c); sCache.set(c, s); } return s; };
+      const all = await this.d.store.listWorkers(undefined);
+      const open = all.filter((w) => w.closedAt === null);
+      const active = await this.d.store.listActive();
+      for (const w of open) {
+        try {
+          const s = await settings(w.companyId);
+          const a = this.bindSession(w, agents, all);
+          if (a && !w.sessionId) { w.sessionId = a.orcaSessionId; await this.d.store.updateWorker(w.id, { sessionId: a.orcaSessionId }); }
+          if (a && !w.worktree) { const p = worktreePath(a); if (p) { w.worktree = p; await this.d.store.updateWorker(w.id, { worktree: p }); } }
+          if (a && w.worktree && isAbs(w.worktree)) {
+            await this.d.store.upsertWorktree({ id: this.d.uuid(), companyId: w.companyId, issueId: w.issueId, issueIdentifier: w.issueIdentifier, agentId: w.agentId, repo: a.repo ?? null, name: a.workspace ?? null, path: w.worktree,
+              createdByPlugin: false, createdAt: now, nextCheckAt: null, removingAt: null, removedAt: null, removeReason: null });
+          }
+          if (w.sessionId && !a) {
+            const miss = w.missCount + 1;
+            if (miss >= s.finishedAfterChecks) await this.d.store.finishWorkerClose(w.id, 'gone', now);
+            else await this.d.store.updateWorker(w.id, { missCount: miss });
+            continue;
+          }
+          if (a && w.missCount) await this.d.store.updateWorker(w.id, { missCount: 0 });
+          if (!a || !s.autoCloseSessions || a.state !== 'done' || w.firedAt === null) continue;
+          if (active.some((x) => x.id === w.watchId || (x.issueId === w.issueId && (x.target === w.sessionId || x.target === w.worktree)))) continue;
+          const waited = now - w.firedAt;
+          if (w.collectedAt === null && waited < s.closeAfterHours * HOUR) continue;
+          await this.closeWorker(w, a, this.d.cli(s), w.collectedAt !== null ? 'auto_collected' : 'auto_timeout');
+        } catch (e) { this.d.log.warn('session cleanup failed; retried next tick', { task: w.issueIdentifier, error: err(e) }); }
+      }
+
+      let removed = 0;
+      for (const row of await this.d.store.listWorktrees(undefined, { open: true })) {
+        if (removed >= MAX_REMOVALS_PER_TICK) break;
+        if (row.removingAt !== null && now - row.removingAt < STALE_CLAIM_MS) continue;
+        if (row.nextCheckAt !== null && row.nextCheckAt > now) continue;
+        try {
+          const s = await settings(row.companyId);
+          if (!s.autoRemoveMergedWorktrees) continue;
+          const r = await this.removeWorktree(row, agents, s, this.d.cli(s), { requireClosedWorkers: true });
+          if (r.removed) removed++;
+          else if (r.recheckLater) await this.d.store.deferWorktree(row.id, now + RECHECK_MS);
+        } catch (e) { this.d.log.warn('worktree cleanup failed; retried later', { task: row.issueIdentifier, error: err(e) }); await this.d.store.deferWorktree(row.id, now + RECHECK_MS); }
+      }
+    } finally { this.cleaning = false; }
+  }
+}
+
+export function blankWorker(o: Partial<WorkerRow> & Pick<WorkerRow, 'id' | 'companyId' | 'issueId' | 'issueIdentifier' | 'agentId' | 'source' | 'launchedAt'>): WorkerRow {
+  return { runId: null, agentKind: null, model: null, rule: null, dataClass: null, worktree: null, repo: null, terminalHandle: null, sessionId: null, watchId: null,
+    collectedAt: null, firedAt: null, missCount: 0, closingAt: null, closedAt: null, closeReason: null, ...o };
+}

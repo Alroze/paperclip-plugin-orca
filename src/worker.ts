@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { definePlugin, runWorker, type PluginContext } from '@paperclipai/plugin-sdk';
 import { DEFAULTS, parseSettings } from './config.ts';
-import { cliLister } from './orca.ts';
+import { makeCli } from './cli.ts';
+import { makeGit } from './git.ts';
 import { NS } from './namespace.ts';
 import { inBackground, withScopeRetry } from './scope-retry.ts';
 import { OrcaService, type Deps } from './service.ts';
@@ -26,7 +27,9 @@ export function depsFor(raw: PluginContext): Deps {
     },
     // Settings are saved per company; background work must name the company. A refused read gets the defaults.
     settings: async (companyId) => { try { return parseSettings(await ctx.config.get(companyId)); } catch { return parseSettings({}); } },
-    lister: (s) => cliLister(s),
+    cli: (s) => makeCli(s),
+    git: () => makeGit(),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: () => Date.now(),
     uuid: () => randomUUID(),
     log: { info: (m, x) => raw.logger.info(m, x), warn: (m, x) => raw.logger.warn(m, x), error: (m, x) => raw.logger.error(m, x) },
@@ -43,6 +46,14 @@ export function register(ctx: PluginContext, svc: OrcaService): void {
   ctx.tools.register('orca_watch_add', decl('orca_watch_add'), (p, run) => svc.add(p, run));
   ctx.tools.register('orca_watch_list', decl('orca_watch_list'), (p, run) => svc.list(p, run));
   ctx.tools.register('orca_watch_remove', decl('orca_watch_remove'), (p, run) => svc.remove(p, run));
+  const ops = svc.ops;
+  ctx.tools.register('orca_worktree_create', decl('orca_worktree_create'), (p, run) => ops.worktreeCreate(p, run));
+  ctx.tools.register('orca_worker_launch', decl('orca_worker_launch'), (p, run) => ops.launch(p, run));
+  ctx.tools.register('orca_worker_read', decl('orca_worker_read'), (p, run) => ops.read(p, run));
+  ctx.tools.register('orca_worker_send', decl('orca_worker_send'), (p, run) => ops.send(p, run));
+  ctx.tools.register('orca_worker_close', decl('orca_worker_close'), (p, run) => ops.close(p, run));
+  ctx.tools.register('orca_workers_list', decl('orca_workers_list'), (p, run) => ops.workersList(p, run));
+  ctx.tools.register('orca_worktree_remove', decl('orca_worktree_remove'), (p, run) => ops.worktreeRemove(p, run));
   ctx.jobs.register('poll', () => inBackground(async () => { await svc.poll(); }));
 }
 

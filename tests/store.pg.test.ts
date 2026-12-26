@@ -18,7 +18,7 @@ const guard = await import(HOST_DB).catch(() => null) as null | {
 const pg = await startPg();
 const skip = !pg;
 let store: PgStore;
-const migration = readFileSync(new URL('../migrations/001_init.sql', import.meta.url), 'utf8');
+const migration = ['001_init.sql', '002_workers.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')).join('\n');
 
 before(async () => {
   if (!pg) return;
@@ -75,5 +75,39 @@ describe('PgStore', { skip }, () => {
     const row = (await store.get(COMPANY, ID(4)))!;
     assert.equal(row.worktree, '/x/y');
     assert.equal(row.sessionId, null);
+  });
+  test('workers: insert, patch, claim-before-close is won once, markFired, company scoping', async () => {
+    const base = { companyId: COMPANY, issueId: ISSUE, issueIdentifier: 'ALR-123', agentId: AGENT, runId: null, source: 'launched' as const, agentKind: 'claude', model: 'claude-sonnet-5-6', rule: 'claude:claude-sonnet-5-6', dataClass: 'code',
+      worktree: '/x/w', repo: 'r', terminalHandle: 'term_1', sessionId: null, watchId: ID(9), launchedAt: Date.parse('2026-12-26T10:00:00Z'), collectedAt: null, firedAt: null, missCount: 0, closingAt: null, closedAt: null, closeReason: null };
+    await store.insertWorker({ id: ID(20), ...base });
+    await store.updateWorker(ID(20), { sessionId: SESSION, collectedAt: Date.parse('2026-12-26T10:30:00Z') });
+    await store.markFired(ID(9), Date.parse('2026-12-26T10:40:00Z'));
+    const [w] = await store.listWorkers(COMPANY, { open: true });
+    assert.equal(w!.sessionId, SESSION);
+    assert.equal(w!.collectedAt, Date.parse('2026-12-26T10:30:00Z'));
+    assert.equal(w!.firedAt, Date.parse('2026-12-26T10:40:00Z'));
+    assert.equal((await store.listWorkers(OTHER_COMPANY)).length, 0);
+    const now = Date.parse('2026-12-26T11:00:00Z');
+    assert.equal(await store.claimWorkerClose(ID(20), now, 600_000), true);
+    assert.equal(await store.claimWorkerClose(ID(20), now + 1000, 600_000), false);
+    assert.equal(await store.claimWorkerClose(ID(20), now + 700_000, 600_000), true, 'a stale claim can be taken over');
+    await store.releaseWorkerClose(ID(20));
+    await store.finishWorkerClose(ID(20), 'auto_timeout', now);
+    assert.equal((await store.listWorkers(COMPANY, { open: true })).length, 0);
+    assert.equal(await store.claimWorkerClose(ID(20), now, 600_000), false);
+  });
+  test('worktrees: one open row per path, claim-before-remove, defer', async () => {
+    const t = { id: ID(30), companyId: COMPANY, issueId: ISSUE, issueIdentifier: 'ALR-123', agentId: AGENT, repo: 'r', name: 'n', path: '/x/w', createdByPlugin: true, createdAt: Date.now(), nextCheckAt: null, removingAt: null, removedAt: null, removeReason: null };
+    assert.equal((await store.upsertWorktree(t)).id, ID(30));
+    assert.equal((await store.upsertWorktree({ ...t, id: ID(31) })).id, ID(30));
+    await store.deferWorktree(ID(30), 5000);
+    assert.equal((await store.listWorktrees(COMPANY, { open: true }))[0]!.nextCheckAt, 5000);
+    assert.equal(await store.claimWorktreeRemove(ID(30), 100_000, 600_000), true);
+    assert.equal(await store.claimWorktreeRemove(ID(30), 100_001, 600_000), false);
+    await store.releaseWorktreeRemove(ID(30));
+    assert.equal(await store.claimWorktreeRemove(ID(30), 100_002, 600_000), true);
+    await store.finishWorktreeRemove(ID(30), 'merged_clean', 100_003);
+    assert.equal((await store.listWorktrees(COMPANY, { open: true })).length, 0);
+    assert.equal((await store.upsertWorktree({ ...t, id: ID(32) })).id, ID(32), 'a removed path can be tracked again');
   });
 });

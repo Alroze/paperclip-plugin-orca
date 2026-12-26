@@ -7,8 +7,11 @@ export interface OrcaAgent {
   orcaSessionId: string;
   agent?: string;
   state: string;
+  kind?: string;
+  paneKey?: string;
   worktreeId?: string;
   workspace?: string;
+  repo?: string;
   updatedAt?: number;
   lastAssistantMessage?: string;
 }
@@ -17,7 +20,7 @@ export interface OrcaAgent {
 export type OrcaLister = () => Promise<OrcaAgent[]>;
 export type Exec = (file: string, args: string[], env: Record<string, string>) => Promise<string>;
 
-const realExec: Exec = (file, args, env) =>
+export const realExec: Exec = (file, args, env) =>
   new Promise((resolve, reject) => {
     execFile(file, args, { env, timeout: 30_000, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
       if (err) reject(new Error(`${err.message}${stderr ? `: ${String(stderr).slice(0, 200)}` : ''}`.slice(0, 300)));
@@ -54,5 +57,10 @@ export function cliLister(s: Settings, exec: Exec = realExec): OrcaLister {
 /** A worktree target may be the full path, the workspace name or a path whose basename is the workspace. */
 export const inWorktree = (a: OrcaAgent, target: string): boolean =>
   !!(a.worktreeId?.endsWith(`::${target}`) || a.workspace === target || path.basename(target) === a.workspace);
+
+/** The agent's worktree path (worktreeId is `<repoId>::<path>`). */
+export const worktreePath = (a: OrcaAgent): string | null => (a.worktreeId?.includes('::') ? a.worktreeId.split('::').slice(1).join('::') : null);
+/** Strict: the agent runs in exactly this worktree path. */
+export const inWorktreePath = (a: OrcaAgent, p: string): boolean => worktreePath(a) === p;
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

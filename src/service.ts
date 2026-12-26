@@ -1,7 +1,10 @@
 // The three tools and the poll job. All Paperclip, Orca and clock access comes in through Deps so tests can fake it.
 import { evaluate, type Decision, type Outcome } from './detect.ts';
 import type { Settings } from './config.ts';
-import { UUID, inWorktree, type OrcaAgent, type OrcaLister } from './orca.ts';
+import type { OrcaCli } from './cli.ts';
+import type { Git } from './git.ts';
+import { Ops } from './ops.ts';
+import { UUID, inWorktree, type OrcaAgent } from './orca.ts';
 import type { Store, WatchRow } from './store.ts';
 
 export interface IssueInfo { id: string; identifier: string; status: string; assigneeAgentId: string | null }
@@ -15,9 +18,11 @@ export interface Deps {
   issues: IssuesPort;
   /** Settings saved for a company (background work must name it). */
   settings(companyId?: string): Promise<Settings>;
-  /** Builds the lister from the current settings (path, HOME). */
-  lister(s: Settings): OrcaLister;
+  /** Builds the Orca CLI from the current settings (path, HOME). */
+  cli(s: Settings): OrcaCli;
+  git(s: Settings): Git;
   now(): number;
+  sleep(ms: number): Promise<void>;
   uuid(): string;
   log: { info(m: string, meta?: Record<string, unknown>): void; warn(m: string, meta?: Record<string, unknown>): void; error(m: string, meta?: Record<string, unknown>): void };
 }
@@ -42,7 +47,16 @@ export class OrcaService {
   /** Settings used by the latest poll; health reads these so it needs no company context. */
   lastSettings: Settings | null = null;
   private polling = false;
-  constructor(d: Deps) { this.d = d; }
+  readonly ops: Ops;
+  constructor(d: Deps) { this.d = d; this.ops = new Ops(this); }
+
+  /** Registers (or refreshes) a watch for the task and keeps the worker row for it. */
+  async registerWatch(issue: IssueInfo, run: RunCtx, kind: 'session' | 'worktree', target: string, verify: string): Promise<{ id: string; refreshed: boolean }> {
+    const r = await this.d.store.upsert(
+      { companyId: run.companyId, issueId: issue.id, issueIdentifier: issue.identifier, agentId: run.agentId, runId: run.runId || null, kind, target, verify },
+      this.d.uuid(), this.d.now());
+    return r;
+  }
 
   // ---- tools -------------------------------------------------------------------------------------------------------
 
@@ -61,13 +75,12 @@ export class OrcaService {
 
     const kind = session ? 'session' : 'worktree';
     const target = session || worktree;
-    const { id, refreshed } = await this.d.store.upsert(
-      { companyId: run.companyId, issueId: issue.id, issueIdentifier: issue.identifier, agentId: run.agentId, runId: run.runId || null, kind, target, verify },
-      this.d.uuid(), this.d.now());
+    const { id, refreshed } = await this.registerWatch(issue, run, kind, target, verify);
+    await this.ops.trackWatched(issue, run, kind, target, id);
 
     let found: boolean | null = null;
     try {
-      const agents = await this.d.lister(await this.d.settings(run.companyId))();
+      const agents = await this.d.cli(await this.d.settings(run.companyId)).list();
       found = agents.some((a) => (kind === 'session' ? a.orcaSessionId === target : inWorktree(a, target)));
     } catch (e) {
       this.d.log.warn('orca agent list failed while registering a watch', { error: String(e instanceof Error ? e.message : e).slice(0, 200) });
@@ -115,7 +128,7 @@ export class OrcaService {
     return { content: removed ? `Removed watch ${id} (${w.issueIdentifier}, ${w.kind} ${w.target}).` : `Watch ${id} had already finished.` };
   }
 
-  private async issue(ref: string, companyId: string): Promise<IssueInfo | null> {
+  async issue(ref: string, companyId: string): Promise<IssueInfo | null> {
     try { return await this.d.issues.get(ref, companyId); } catch { return null; }
   }
 
@@ -127,12 +140,15 @@ export class OrcaService {
     this.polling = true;
     try {
       const watches = await this.d.store.listActive();
-      if (!watches.length) return { checked: 0, hits: 0, cliOk: true };
-      const s = await this.d.settings(watches[0]!.companyId);
+      const workers = await this.d.store.listWorkers(undefined, { open: true });
+      const trees = await this.d.store.listWorktrees(undefined, { open: true });
+      const first = watches[0]?.companyId ?? workers[0]?.companyId ?? trees[0]?.companyId;
+      if (!first) return { checked: 0, hits: 0, cliOk: true };
+      const s = await this.d.settings(first);
       this.lastSettings = s;
       let agents: OrcaAgent[] | null = null;
       try {
-        agents = await this.d.lister(s)();
+        agents = await this.d.cli(s).list();
         if (this.cliFailures > 0) this.d.log.info('orca agent list works again', { afterFailures: this.cliFailures });
         this.cliFailures = 0; this.lastCliError = null;
       } catch (e) {
@@ -153,6 +169,11 @@ export class OrcaService {
           this.d.log.warn('watch check failed; retried next tick', { watchId: w.id, task: w.issueIdentifier, error: String(e instanceof Error ? e.message : e).slice(0, 200) });
         }
       }
+      // Cleanup runs even with no active watch: a fired watch leaves a session to close and a worktree to remove.
+      if (agents) {
+        try { await this.ops.cleanup(agents); }
+        catch (e) { this.d.log.warn('cleanup failed; retried next tick', { error: String(e instanceof Error ? e.message : e).slice(0, 200) }); }
+      }
       return { checked: watches.length, hits, cliOk: agents !== null };
     } finally { this.polling = false; }
   }
@@ -170,6 +191,8 @@ export class OrcaService {
     if (!issue || CLOSED.has(issue.status)) {
       if (await store.close(w.id, 'finished', issue ? `issue_${issue.status}` : 'issue_missing', now, decision.progress.lastState)) {
         this.d.log.info('watch closed quietly', { watchId: w.id, task: w.issueIdentifier, reason: issue ? issue.status : 'issue missing' });
+        // The result is no longer needed; let the session close after the usual delay.
+        await this.ops.onWatchEnded(w.id, decision.outcome === 'closed' || decision.outcome === 'expired' ? decision.outcome : 'finished');
       }
       return false;
     }
@@ -182,6 +205,7 @@ export class OrcaService {
       await store.reopen(w.id);
       throw e;
     }
+    await this.ops.onWatchEnded(w.id, decision.outcome);
     // Plugin-authored comments never wake anyone, so wake the assignee explicitly. The key makes a retry harmless.
     try {
       const r = await issues.wake(issue.id, w.companyId, { reason: 'orca_worker_finished', idempotencyKey: `orca-watch:${w.id}:${decision.outcome}` });

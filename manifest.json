@@ -1,11 +1,13 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
-  "categories": ["automation"],
+  "categories": [
+    "automation"
+  ],
   "capabilities": [
     "agent.tools.register",
     "jobs.schedule",
@@ -16,10 +18,20 @@
     "database.namespace.write",
     "database.namespace.migrate"
   ],
-  "entrypoints": { "worker": "./dist/worker.js" },
-  "database": { "namespaceSlug": "orca_watch", "migrationsDir": "migrations" },
+  "entrypoints": {
+    "worker": "./dist/worker.js"
+  },
+  "database": {
+    "namespaceSlug": "orca_watch",
+    "migrationsDir": "migrations"
+  },
   "jobs": [
-    { "jobKey": "poll", "displayName": "Check Orca workers", "description": "Runs orca agent list once and wakes the assignee of every task whose watched worker finished.", "schedule": "* * * * *" }
+    {
+      "jobKey": "poll",
+      "displayName": "Check Orca workers",
+      "description": "Runs orca agent list once and wakes the assignee of every task whose watched worker finished.",
+      "schedule": "* * * * *"
+    }
   ],
   "tools": [
     {
@@ -29,12 +41,27 @@
       "parametersSchema": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["task", "verify"],
+        "required": [
+          "task",
+          "verify"
+        ],
         "properties": {
-          "task": { "type": "string", "description": "Task identifier (ALR-123) or issue UUID." },
-          "session": { "type": "string", "description": "Orca session id (UUID) of the worker." },
-          "worktree": { "type": "string", "description": "Orca worktree path or name; watches every worker in it." },
-          "verify": { "type": "string", "description": "What to check when the worker finishes. Shown in the wake-up comment." }
+          "task": {
+            "type": "string",
+            "description": "Task identifier (ALR-123) or issue UUID."
+          },
+          "session": {
+            "type": "string",
+            "description": "Orca session id (UUID) of the worker."
+          },
+          "worktree": {
+            "type": "string",
+            "description": "Orca worktree path or name; watches every worker in it."
+          },
+          "verify": {
+            "type": "string",
+            "description": "What to check when the worker finishes. Shown in the wake-up comment."
+          }
         }
       }
     },
@@ -45,7 +72,12 @@
       "parametersSchema": {
         "type": "object",
         "additionalProperties": false,
-        "properties": { "task": { "type": "string", "description": "Task identifier or issue UUID to filter by." } }
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "Task identifier or issue UUID to filter by."
+          }
+        }
       }
     },
     {
@@ -55,8 +87,201 @@
       "parametersSchema": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["watchId"],
-        "properties": { "watchId": { "type": "string", "description": "Watch id returned by orca_watch_add or orca_watch_list." } }
+        "required": [
+          "watchId"
+        ],
+        "properties": {
+          "watchId": {
+            "type": "string",
+            "description": "Watch id returned by orca_watch_add or orca_watch_list."
+          }
+        }
+      }
+    },
+    {
+      "name": "orca_worktree_create",
+      "displayName": "Create an Orca worktree",
+      "description": "Create (or reuse) an Orca worktree for your task and return its path. Only the task's assignee.",
+      "parametersSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "task",
+          "repo",
+          "name"
+        ],
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "Task identifier or issue UUID."
+          },
+          "repo": {
+            "type": "string",
+            "description": "Orca repo name (or a selector like id:<id> / path:<path>)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Worktree name."
+          },
+          "base": {
+            "type": "string",
+            "description": "Base branch or ref (optional)."
+          }
+        }
+      }
+    },
+    {
+      "name": "orca_worker_launch",
+      "displayName": "Launch an Orca worker",
+      "description": "Launch a Claude, Codex or OpenCode worker in a worktree for your task, register its watch and record it on the task. Enforces the data rule (sensitive work never goes to nvidia-free or at-developer models), the model allowlist and lane caps. Only the task's assignee. Then set your 4-hour backstop monitor and end the run.",
+      "parametersSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "task",
+          "worktree",
+          "agent",
+          "model",
+          "brief",
+          "data",
+          "verify"
+        ],
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "Task identifier or issue UUID."
+          },
+          "worktree": {
+            "type": "string",
+            "description": "Worktree path (from orca_worktree_create) or exact name."
+          },
+          "agent": {
+            "type": "string",
+            "enum": [
+              "claude",
+              "codex",
+              "opencode"
+            ],
+            "description": "Agent kind."
+          },
+          "model": {
+            "type": "string",
+            "description": "Full model id, for example claude-sonnet-5-6 or omniroute/nvidia-free."
+          },
+          "brief": {
+            "type": "string",
+            "description": "The worker's full brief."
+          },
+          "data": {
+            "type": "string",
+            "enum": [
+              "code",
+              "sensitive"
+            ],
+            "description": "sensitive = statements, personal data, PII or secrets are involved."
+          },
+          "verify": {
+            "type": "string",
+            "description": "What to check when the worker finishes."
+          }
+        }
+      }
+    },
+    {
+      "name": "orca_worker_read",
+      "displayName": "Read an Orca worker result",
+      "description": "Read the latest result of a worker the plugin launched or watched (session id or terminal handle) and mark it collected.",
+      "parametersSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "session"
+        ],
+        "properties": {
+          "session": {
+            "type": "string",
+            "description": "Orca session id, terminal handle or worker id."
+          }
+        }
+      }
+    },
+    {
+      "name": "orca_worker_send",
+      "displayName": "Send work to an Orca worker",
+      "description": "Send follow-up work to a finished or waiting worker and re-register its watch. Refused while the worker is working. Only the task's assignee.",
+      "parametersSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "session",
+          "message",
+          "verify"
+        ],
+        "properties": {
+          "session": {
+            "type": "string",
+            "description": "Orca session id, terminal handle or worker id."
+          },
+          "message": {
+            "type": "string",
+            "description": "The follow-up instructions."
+          },
+          "verify": {
+            "type": "string",
+            "description": "What to check when it finishes again."
+          }
+        }
+      }
+    },
+    {
+      "name": "orca_worker_close",
+      "displayName": "Close an Orca worker",
+      "description": "Close a worker's terminal session. Refused while it is working. Its worktree stays. Only the task's assignee.",
+      "parametersSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "session"
+        ],
+        "properties": {
+          "session": {
+            "type": "string",
+            "description": "Orca session id, terminal handle or worker id."
+          }
+        }
+      }
+    },
+    {
+      "name": "orca_workers_list",
+      "displayName": "List Orca workers",
+      "description": "List open workers and tracked worktrees in your company (optionally one task) with their Orca state.",
+      "parametersSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "Task identifier or issue UUID to filter by."
+          }
+        }
+      }
+    },
+    {
+      "name": "orca_worktree_remove",
+      "displayName": "Remove an Orca worktree",
+      "description": "Remove a tracked worktree of your task, only when its branch is merged into main, it has no uncommitted or untracked changes and nothing is running in it. Keeps the local branch. Only the task's assignee.",
+      "parametersSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "worktree"
+        ],
+        "properties": {
+          "worktree": {
+            "type": "string",
+            "description": "Worktree path."
+          }
+        }
       }
     }
   ],
@@ -64,11 +289,146 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "orcaCliPath": { "type": "string", "title": "Orca CLI path", "default": "/home/paperclip/.local/bin/orca-ide" },
-      "orcaHome": { "type": "string", "title": "HOME for the Orca CLI", "description": "The CLI reads its config from here (XDG_CONFIG_HOME is HOME/.config).", "default": "/home/paperclip" },
-      "finishedAfterChecks": { "type": "integer", "title": "Consecutive checks before a worker counts as finished or closed", "minimum": 1, "maximum": 20, "default": 2 },
-      "expiryHours": { "type": "integer", "title": "Hours before a watch expires", "minimum": 1, "maximum": 720, "default": 24 },
-      "cliFailureAlertAfter": { "type": "integer", "title": "Consecutive Orca CLI failures before the plugin reports unhealthy", "minimum": 1, "maximum": 1000, "default": 5 }
+      "orcaCliPath": {
+        "type": "string",
+        "title": "Orca CLI path",
+        "default": "/home/paperclip/.local/bin/orca-ide"
+      },
+      "orcaHome": {
+        "type": "string",
+        "title": "HOME for the Orca CLI",
+        "description": "The CLI reads its config from here (XDG_CONFIG_HOME is HOME/.config).",
+        "default": "/home/paperclip"
+      },
+      "finishedAfterChecks": {
+        "type": "integer",
+        "title": "Consecutive checks before a worker counts as finished or closed",
+        "minimum": 1,
+        "maximum": 20,
+        "default": 2
+      },
+      "expiryHours": {
+        "type": "integer",
+        "title": "Hours before a watch expires",
+        "minimum": 1,
+        "maximum": 720,
+        "default": 24
+      },
+      "cliFailureAlertAfter": {
+        "type": "integer",
+        "title": "Consecutive Orca CLI failures before the plugin reports unhealthy",
+        "minimum": 1,
+        "maximum": 1000,
+        "default": 5
+      },
+      "modelRules": {
+        "type": "array",
+        "title": "Allowed workers and lane caps",
+        "description": "Launch allowlist per agent kind. model may end in *. maxConcurrent caps running workers of that model company-wide.",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "agent",
+            "model"
+          ],
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "maxConcurrent": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "default": [
+          {
+            "agent": "claude",
+            "model": "claude-opus-5-6"
+          },
+          {
+            "agent": "claude",
+            "model": "claude-sonnet-5-6"
+          },
+          {
+            "agent": "claude",
+            "model": "claude-haiku-5-5"
+          },
+          {
+            "agent": "codex",
+            "model": "codex-smart"
+          },
+          {
+            "agent": "opencode",
+            "model": "omniroute/nvidia-free",
+            "maxConcurrent": 3
+          },
+          {
+            "agent": "opencode",
+            "model": "omniroute/at-developer-light",
+            "maxConcurrent": 2
+          },
+          {
+            "agent": "opencode",
+            "model": "omniroute/strata-qwen4",
+            "maxConcurrent": 1
+          }
+        ]
+      },
+      "sensitiveAllowedModels": {
+        "type": "array",
+        "title": "Models allowed to get sensitive data",
+        "items": {
+          "type": "string"
+        },
+        "default": [
+          "claude-*",
+          "codex-*",
+          "gpt-*",
+          "omniroute/strata-qwen4"
+        ]
+      },
+      "sensitiveDeniedModels": {
+        "type": "array",
+        "title": "Models that never get sensitive data (wins over the allow list)",
+        "items": {
+          "type": "string"
+        },
+        "default": [
+          "omniroute/nvidia-free",
+          "omniroute/at-developer",
+          "omniroute/at-developer-light"
+        ]
+      },
+      "autoCloseSessions": {
+        "type": "boolean",
+        "title": "Close finished worker sessions automatically",
+        "default": true
+      },
+      "closeAfterHours": {
+        "type": "integer",
+        "title": "Hours after the watch fires before an uncollected done session is closed",
+        "minimum": 1,
+        "maximum": 720,
+        "default": 2
+      },
+      "autoRemoveMergedWorktrees": {
+        "type": "boolean",
+        "title": "Remove merged, clean worktrees automatically",
+        "default": true
+      },
+      "mainBranches": {
+        "type": "object",
+        "title": "Main branch per repo name",
+        "description": "Repos not listed try main, then master.",
+        "additionalProperties": {
+          "type": "string"
+        }
+      }
     }
   }
 }
