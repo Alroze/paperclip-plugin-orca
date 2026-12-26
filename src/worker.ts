@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { definePlugin, runWorker, type PluginContext } from '@paperclipai/plugin-sdk';
-import { parseSettings } from './config.ts';
+import { DEFAULTS, parseSettings } from './config.ts';
 import { cliLister } from './orca.ts';
 import { NS } from './namespace.ts';
 import { inBackground, withScopeRetry } from './scope-retry.ts';
@@ -24,8 +24,8 @@ export function depsFor(raw: PluginContext): Deps {
         return { queued: r.queued };
       },
     },
-    // Instance settings; a host that refuses the read gets the defaults.
-    settings: async () => { try { return parseSettings(await ctx.config.get()); } catch { return parseSettings({}); } },
+    // Settings are saved per company; background work must name the company. A refused read gets the defaults.
+    settings: async (companyId) => { try { return parseSettings(await ctx.config.get(companyId)); } catch { return parseSettings({}); } },
     lister: (s) => cliLister(s),
     now: () => Date.now(),
     uuid: () => randomUUID(),
@@ -54,8 +54,7 @@ const plugin = definePlugin({
   },
   async onHealth() {
     if (!service) return { status: 'error', message: 'not started' };
-    const s = await service.d.settings();
-    return service.health(s);
+    return service.health(service.lastSettings ?? DEFAULTS);
   },
 });
 

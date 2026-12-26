@@ -286,3 +286,16 @@ describe('Orca CLI failures', () => {
     assert.equal(h.comments.length, 1);
   });
 });
+
+test('settings are read for the company being worked on (background calls need it) and health needs none', async () => {
+  const { harness, COMPANY, SESSION, RUN } = await import('./fakes.ts');
+  const h = harness();
+  const seen: (string | undefined)[] = [];
+  const base = h.svc.d.settings;
+  (h.svc.d as { settings: typeof base }).settings = async (c?: string) => { seen.push(c); return base(c); };
+  await h.svc.add({ task: 'ALR-123', session: SESSION, verify: 'v' }, RUN);
+  await h.svc.poll();
+  assert.ok(seen.length >= 2);
+  assert.ok(seen.every((c) => c === COMPANY));
+  assert.equal(h.svc.lastSettings?.finishedAfterChecks, 2);
+});

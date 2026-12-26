@@ -13,7 +13,8 @@ export interface IssuesPort {
 export interface Deps {
   store: Store;
   issues: IssuesPort;
-  settings(): Promise<Settings>;
+  /** Settings saved for a company (background work must name it). */
+  settings(companyId?: string): Promise<Settings>;
   /** Builds the lister from the current settings (path, HOME). */
   lister(s: Settings): OrcaLister;
   now(): number;
@@ -38,6 +39,8 @@ export class OrcaService {
   /** Consecutive Orca CLI failures in the poller. */
   cliFailures = 0;
   lastCliError: string | null = null;
+  /** Settings used by the latest poll; health reads these so it needs no company context. */
+  lastSettings: Settings | null = null;
   private polling = false;
   constructor(d: Deps) { this.d = d; }
 
@@ -64,7 +67,7 @@ export class OrcaService {
 
     let found: boolean | null = null;
     try {
-      const agents = await this.d.lister(await this.d.settings())();
+      const agents = await this.d.lister(await this.d.settings(run.companyId))();
       found = agents.some((a) => (kind === 'session' ? a.orcaSessionId === target : inWorktree(a, target)));
     } catch (e) {
       this.d.log.warn('orca agent list failed while registering a watch', { error: String(e instanceof Error ? e.message : e).slice(0, 200) });
@@ -125,7 +128,8 @@ export class OrcaService {
     try {
       const watches = await this.d.store.listActive();
       if (!watches.length) return { checked: 0, hits: 0, cliOk: true };
-      const s = await this.d.settings();
+      const s = await this.d.settings(watches[0]!.companyId);
+      this.lastSettings = s;
       let agents: OrcaAgent[] | null = null;
       try {
         agents = await this.d.lister(s)();
