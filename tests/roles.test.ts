@@ -65,7 +65,7 @@ describe('launch checks', () => {
     assert.match(err(checkLaunch(DEFAULTS, 'claude', 'claude-sonnet-5-6', 'code', 'implement')), /does not have the implement role/);
     assert.equal(checkLaunch(DEFAULTS, 'claude', 'claude-sonnet-5-6', 'code', 'security').ok, true);
     assert.match(err(checkLaunch(DEFAULTS, 'opencode', 'omniroute/at-developer', 'code', 'implement')), /does not have the implement role/);
-    assert.match(err(checkLaunch(DEFAULTS, 'claude', 'claude-haiku-5-5', 'code', 'plan')), /purpose must be one of/);
+    assert.match(err(checkLaunch(DEFAULTS, 'claude', 'claude-haiku-5-5', 'code', 'deploy')), /purpose must be one of/);
   });
   test('unknown models and agents are refused', () => {
     assert.match(err(checkLaunch(DEFAULTS, 'claude', 'claude-nope', 'code')), /not allowed for claude/);
