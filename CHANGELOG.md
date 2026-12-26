@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2
+
+- A task the plugin can't see now gets a clear refusal: it may be private, Paperclip hides private tasks from plugins, and private tasks don't use Orca workers.
+
 ## 0.3.1
 
 - Automatic cleanup now also covers finished Orca sessions the plugin did not launch. A session is closed only when it is `done` and idle for `untrackedCloseAfterHours` (6), is a terminal with a handle, its worktree is under a `workspaceRoots` folder, it does not match `keepSessionPatterns` (`bot:`, `healthcheck`), no other session in its worktree is live, the worktree is clean (or gone), and no active watch or open worker tracks it. At most `untrackedCloseBatch` (10) per poll, oldest first. Chats are skipped and counted. Worktrees are never removed by this sweep; each close is logged, no comments are posted.

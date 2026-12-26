@@ -37,7 +37,7 @@ export class Ops {
   private async ownTask(taskRef: string, run: RunCtx, what: string): Promise<{ issue: IssueInfo } | { error: string }> {
     if (!taskRef) return { error: 'task is required (identifier like ALR-123 or an issue UUID).' };
     const issue = await this.svc.issue(taskRef, run.companyId);
-    if (!issue) return { error: `Task ${taskRef} was not found in your company.` };
+    if (!issue) return { error: `Task ${taskRef} was not found or is private. Paperclip hides private tasks from plugins, and private tasks never use Orca workers (company policy): do the work in your own run.` };
     if (issue.assigneeAgentId !== run.agentId) return { error: `Only the current assignee of ${issue.identifier} may ${what}.` };
     if (CLOSED.has(issue.status)) return { error: `${issue.identifier} is ${issue.status}.` };
     return { issue };
@@ -336,7 +336,7 @@ export class Ops {
     let issueId: string | undefined;
     if (taskRef) {
       const issue = await this.svc.issue(taskRef, run.companyId);
-      if (!issue) return fail(`Task ${taskRef} was not found in your company.`);
+      if (!issue) return fail(`Task ${taskRef} was not found or is private. Paperclip hides private tasks from plugins, and private tasks never use Orca workers (company policy): do the work in your own run.`);
       issueId = issue.id;
     }
     const workers = await this.d.store.listWorkers(run.companyId, { open: true, issueId });

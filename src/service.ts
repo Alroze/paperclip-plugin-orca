@@ -69,7 +69,7 @@ export class OrcaService {
     if (session && !UUID.test(session)) return fail('session must be an Orca session id (UUID). Use worktree for a path or name.');
 
     const issue = await this.issue(task, run.companyId);
-    if (!issue) return fail(`Task ${task} was not found in your company.`);
+    if (!issue) return fail(`Task ${task} was not found or is private. Paperclip hides private tasks from plugins, and private tasks never use Orca workers (company policy): do the work in your own run.`);
     if (issue.assigneeAgentId !== run.agentId) return fail(`Only the current assignee of ${issue.identifier} may register a watch on it.`);
     if (CLOSED.has(issue.status)) return fail(`${issue.identifier} is ${issue.status}; there is nothing to wake.`);
 
@@ -99,7 +99,7 @@ export class OrcaService {
     let issueId: string | undefined;
     if (task) {
       const issue = await this.issue(task, run.companyId);
-      if (!issue) return fail(`Task ${task} was not found in your company.`);
+      if (!issue) return fail(`Task ${task} was not found or is private. Paperclip hides private tasks from plugins, and private tasks never use Orca workers (company policy): do the work in your own run.`);
       issueId = issue.id;
     }
     const rows = await this.d.store.listActive(run.companyId, issueId);
