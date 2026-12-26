@@ -22,7 +22,7 @@ describe('defaults and settings', () => {
     const s = DEFAULTS;
     const roles = (agent: string, model: string) => rolesOf(s, entriesFor(s, agent, model)[0]!);
     assert.deepEqual(roles('claude', 'claude-haiku-5-5'), ['implement'], 'inherits Anthropic');
-    assert.deepEqual(roles('claude', 'claude-sonnet-5-6'), ['review', 'qa', 'security'], 'overrides it');
+    assert.deepEqual(roles('claude', 'claude-sonnet-5-6'), ['review', 'qa', 'security', 'plan'], 'overrides it');
     assert.deepEqual(roles('opencode', 'omniroute/at-developer'), [], 'an empty override means no role');
     assert.deepEqual(roles('opencode', 'omniroute/strata-qwen4'), ['implement', 'qa', 'security']);
   });
@@ -37,7 +37,7 @@ describe('defaults and settings', () => {
     assert.equal(by('omniroute/nvidia-free').maxConcurrent, 3);
     assert.equal(by('omniroute/nvidia-free').sensitive, 'never');
     assert.equal(by('omniroute/strata-qwen4').sensitive, 'allowed');
-    assert.deepEqual(rolesOf(s, by('claude-haiku-5-5')), ['implement', 'review', 'qa', 'security']);
+    assert.deepEqual(rolesOf(s, by('claude-haiku-5-5')), ['implement', 'review', 'qa', 'security', 'plan']);
     assert.equal(checkLaunch(s, 'opencode', 'omniroute/nvidia-free', 'sensitive').ok, false);
   });
   test('garbage falls back to the defaults', () => {
@@ -193,6 +193,24 @@ describe('independence in orca_worker_launch', () => {
     await impl(h);
     assert.equal(h.store.workers[0]!.repo, 'paperclip');
     assert.equal(h.store.trees[0]!.repo, 'paperclip');
+  });
+});
+
+describe('plan role', () => {
+  test('Opus, Sonnet and codex-smart have it by default; Haiku, nvidia, GLM and strata do not', () => {
+    for (const [a, m] of [['claude', 'claude-opus-5-6'], ['claude', 'claude-sonnet-5-6'], ['codex', 'codex-smart']] as const) assert.equal(checkLaunch(DEFAULTS, a, m, 'code', 'plan').ok, true, m);
+    for (const [a, m] of [['claude', 'claude-haiku-5-5'], ['opencode', 'omniroute/nvidia-free'], ['opencode', 'omniroute/at-developer-light'], ['opencode', 'omniroute/strata-qwen4']] as const) assert.match(err(checkLaunch(DEFAULTS, a, m, 'code', 'plan')), /does not have the plan role/, m);
+  });
+  test('plan workers are never implementers: they do not restrict QA, and need no reviews or independence check', async () => {
+    const h = noAgents(harness());
+    const p = await h.svc.ops.launch(args({ ...SONNET, purpose: 'plan' }), RUN);
+    assert.equal(p.error, undefined);
+    assert.doesNotMatch(h.comments.at(-1)!.body, /Independence/);
+    assert.equal(h.store.workers[0]!.purpose, 'plan');
+    // Sonnet planned the task; Sonnet may still do QA because no implementer is known.
+    const qa = await h.svc.ops.launch(args({ ...SONNET, purpose: 'qa' }), RUN);
+    assert.equal(qa.error, undefined);
+    assert.match(h.comments.at(-1)!.body, /no implementing worker is known/);
   });
 });
 

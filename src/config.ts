@@ -1,6 +1,6 @@
 // Instance settings with defaults. Anything missing or invalid falls back to the default.
 // Providers (the vendor behind a model) are separate from the Orca agent kind (claude/codex/opencode, which decides how a worker is launched).
-export const ROLES = ['implement', 'review', 'qa', 'security'] as const;
+export const ROLES = ['implement', 'review', 'qa', 'security', 'plan'] as const;
 export type Role = (typeof ROLES)[number];
 export const AGENTS = ['claude', 'codex', 'opencode'] as const;
 
@@ -80,18 +80,18 @@ export const DEFAULTS: Settings = {
   cliFailureAlertAfter: 5,
   providers: [
     { id: 'anthropic', name: 'Anthropic', roles: ['implement'] },
-    { id: 'openai', name: 'OpenAI', roles: ['implement', 'review', 'qa', 'security'] },
+    { id: 'openai', name: 'OpenAI', roles: ['implement', 'review', 'qa', 'security', 'plan'] },
     { id: 'nvidia', name: 'NVIDIA', roles: ['implement'] },
     { id: 'zhipu', name: 'Zhipu GLM', roles: ['implement'] },
     { id: 'local', name: 'Local Qwen', roles: ['implement', 'qa', 'security'] },
   ],
   // Order matters: it is the preference order for QA and security workers.
   models: [
-    { agent: 'claude', model: 'claude-sonnet-5-6', provider: 'anthropic', roles: ['review', 'qa', 'security'], sensitive: 'allowed' },
+    { agent: 'claude', model: 'claude-sonnet-5-6', provider: 'anthropic', roles: ['review', 'qa', 'security', 'plan'], sensitive: 'allowed' },
     { agent: 'codex', model: 'codex-smart', provider: 'openai', sensitive: 'allowed' },
     { agent: 'opencode', model: 'omniroute/strata-qwen4', provider: 'local', maxConcurrent: 1, sensitive: 'allowed' },
     { agent: 'claude', model: 'claude-haiku-5-5', provider: 'anthropic', sensitive: 'allowed' },
-    { agent: 'claude', model: 'claude-opus-5-6', provider: 'anthropic', roles: ['review', 'qa', 'security'], sensitive: 'allowed' },
+    { agent: 'claude', model: 'claude-opus-5-6', provider: 'anthropic', roles: ['review', 'qa', 'security', 'plan'], sensitive: 'allowed' },
     { agent: 'opencode', model: 'omniroute/nvidia-free', provider: 'nvidia', maxConcurrent: 3, sensitive: 'never' },
     { agent: 'opencode', model: 'omniroute/at-developer-light', provider: 'zhipu', maxConcurrent: 2, sensitive: 'never' },
     { agent: 'opencode', model: 'omniroute/at-developer', provider: 'zhipu', roles: [], sensitive: 'never' },

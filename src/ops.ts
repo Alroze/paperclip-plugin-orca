@@ -124,7 +124,8 @@ export class Ops {
     // Independence: a reviewer never shares the model or provider of the work it reviews.
     let reviewed: WorkerRow | null = null;
     let independence = '';
-    if (purpose !== 'implement') {
+    // Plan workers (planning, architecture, investigation) write no change, so they judge nothing and are not judged.
+    if (purpose !== 'implement' && purpose !== 'plan') {
       const found = await this.implementers(s, run.companyId, purpose as Role, str(p.reviews), t.issue, tree.path);
       if ('error' in found) return fail(found.error);
       reviewed = found.reviewed;
@@ -176,7 +177,7 @@ export class Ops {
       `**Orca worker launched** (automated Orca bridge, ${utc(now)} UTC)`,
       `- Worker: \`${agent}\` model \`${model}\` (${providerOf(s, rule.provider)?.name ?? rule.provider}), purpose **${purpose}**${reviewed ? ` reviewing worker \`${reviewed.sessionId ?? reviewed.id}\` (${reviewed.model ?? '?'})` : ''}, ${data === 'sensitive' ? 'sensitive data lane' : 'code lane'}, terminal \`${launched.handle ?? '?'}\`${session ? `, session \`${session}\`` : ''}`,
       `- Worktree: \`${tree.path}\``,
-      purpose !== 'implement' ? `- Independence: ${independence}` : null,
+      purpose !== 'implement' && purpose !== 'plan' ? `- Independence: ${independence}` : null,
       `- To verify: ${verify}`,
       `You will be woken when it finishes (watch ${reg.id}).`,
     ].filter(Boolean).join('\n'));

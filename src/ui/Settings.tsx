@@ -27,7 +27,7 @@ const css = `
 .orca .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 `;
 
-const ROLE_LABEL: Record<Role, string> = { implement: 'Implement', review: 'Review', qa: 'QA', security: 'Security' };
+const ROLE_LABEL: Record<Role, string> = { implement: 'Implement', review: 'Review', qa: 'QA', security: 'Security', plan: 'Plan' };
 const CUSTOM = '__custom__';
 type Draft = Settings;
 

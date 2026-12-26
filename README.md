@@ -45,7 +45,7 @@ All company-scoped; the caller must be the task's current assignee unless noted.
 
 ### Providers, roles, caps and independence (0.3.0)
 
-Each model has an Orca **agent kind** (`claude`, `codex`, `opencode`: how it is launched) and a **provider** (the vendor: Anthropic, OpenAI, NVIDIA, Zhipu GLM, Local Qwen; changeable per model). Roles (`implement`, `review`, `qa`, `security`) are set per provider and can be overridden per model. `orca_worker_launch` takes `purpose` (default `implement`) and is refused unless the model has that role.
+Each model has an Orca **agent kind** (`claude`, `codex`, `opencode`: how it is launched) and a **provider** (the vendor: Anthropic, OpenAI, NVIDIA, Zhipu GLM, Local Qwen; changeable per model). Roles (`implement`, `review`, `qa`, `security`, `plan`) are set per provider and can be overridden per model. `orca_worker_launch` takes `purpose` (default `implement`) and is refused unless the model has that role.
 
 - **Data rule:** `data: "sensitive"` is refused for any model marked `sensitive: "never"` (default: `omniroute/nvidia-free`, `at-developer`, `at-developer-light`), whatever else is set. Briefs for those models get the standard "Don't open statement files, fixtures or personal data" line.
 - **Lane caps:** `maxConcurrent` per model, company-wide, counting only plugin-launched workers that are still working (or not yet reported and under 10 minutes old). Defaults: nvidia-free 3, at-developer-light 2, strata-qwen4 1.
@@ -54,6 +54,7 @@ Each model has an Orca **agent kind** (`claude`, `codex`, `opencode`: how it is 
   - `purpose: "qa"` or `"security"` judge the whole task: `reviews` is a task identifier or worker id (default: the launching task). Every plugin-tracked implementing worker on that task, and on tasks sharing the worktree, counts. If none is known the launch is allowed and the result and comment say so.
   - Review rules ("work by X is reviewed by A, then B") narrow the allowed reviewers further, most specific first (model, then provider, then any work). A rule listing a same-provider reviewer is skipped at launch; the settings page and `onValidateConfig` reject it.
   - A refusal names the implementers and lists the allowed models in preference order, so the agent can retry once with the right one.
+- `plan` is for planning, architecture and investigation workers that write no change. Default holders: Opus, Sonnet, codex-smart. Plan workers are not implementers, so they never count in independence checks and are not themselves checked.
 - Workers launched before 0.3.0 (no purpose) count as implementers.
 
 ### Settings page

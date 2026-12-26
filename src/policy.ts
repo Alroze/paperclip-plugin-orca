@@ -2,7 +2,7 @@
 import { entriesFor, entryKey, matches, mkey, providerOf, rolesOf, type ModelEntry, type Role, type Settings } from './config.ts';
 
 export type LaunchCheck = { ok: true; entry: ModelEntry } | { ok: false; error: string };
-export const PURPOSES: Role[] = ['implement', 'review', 'qa', 'security'];
+export const PURPOSES: Role[] = ['implement', 'review', 'qa', 'security', 'plan'];
 
 /** The model must be listed, have the role, and (for sensitive data) never be marked `never`. Lane caps need live counts (ops). */
 export function checkLaunch(s: Settings, agent: string, model: string, data: string, purpose: string = 'implement'): LaunchCheck {

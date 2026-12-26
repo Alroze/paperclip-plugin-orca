@@ -192,9 +192,10 @@
               "implement",
               "review",
               "qa",
-              "security"
+              "security",
+              "plan"
             ],
-            "description": "What the worker is for (default implement). The model must have this role."
+            "description": "What the worker is for (default implement). plan = planning, architecture or investigation that writes no change. The model must have this role."
           },
           "reviews": {
             "type": "string",
@@ -428,7 +429,8 @@
                   "implement",
                   "review",
                   "qa",
-                  "security"
+                  "security",
+                  "plan"
                 ]
               }
             }
@@ -473,7 +475,8 @@
                   "implement",
                   "review",
                   "qa",
-                  "security"
+                  "security",
+                  "plan"
                 ]
               }
             },
