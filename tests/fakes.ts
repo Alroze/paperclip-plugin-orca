@@ -80,7 +80,7 @@ export interface Harness {
   issues: Map<string, IssueInfo>; comments: { issueId: string; body: string }[]; wakes: { issueId: string; reason: string; key: string }[];
   fail: { comment: boolean; wake: boolean; get: boolean; launch: boolean; close: boolean; rm: boolean; create: boolean }; cliCalls: { n: number };
   orca: { worktrees: OrcaWorktree[]; terminals: TerminalRow[]; launched: Record<string, string>[]; closed: string[]; removed: string[]; sent: Record<string, unknown>[]; created: Record<string, string>[]; readText: string };
-  git: { dirty: Set<string>; merged: Map<string, boolean>; error: Set<string> }; logs: { level: string; m: string }[]; settings: Settings;
+  git: { dirty: Set<string>; merged: Map<string, boolean>; error: Set<string>; gone: Set<string> }; logs: { level: string; m: string }[]; settings: Settings;
 }
 
 export function harness(over: Partial<Settings> = {}): Harness {
@@ -92,10 +92,11 @@ export function harness(over: Partial<Settings> = {}): Harness {
   const wakes: Harness['wakes'] = [];
   const fail = { comment: false, wake: false, get: false, launch: false, close: false, rm: false, create: false };
   const orca: Harness['orca'] = { worktrees: [REPO_WT], terminals: [{ handle: 'term_1', tabId: 'tab', leafId: 'leaf', worktreePath: WORKTREE }], launched: [], closed: [], removed: [], sent: [], created: [], readText: 'Result: done.' };
-  const git: Harness['git'] = { dirty: new Set(), merged: new Map(), error: new Set() };
+  const git: Harness['git'] = { dirty: new Set(), merged: new Map(), error: new Set(), gone: new Set() };
   const cliCalls = { n: 0 };
   const logs: Harness['logs'] = [];
-  const settings = { ...DEFAULTS, ...over };
+  // The untracked sweep is off unless a test turns it on, so fakes that keep listing closed sessions stay quiet.
+  const settings = { ...DEFAULTS, autoCloseUntrackedSessions: false, ...over };
   let u = 0;
   const deps: Deps = {
     store,
@@ -132,6 +133,7 @@ export function harness(over: Partial<Settings> = {}): Harness {
     },
     git: () => {
       const g: Git = {
+        pathExists: async (dir) => !git.gone.has(dir),
         isClean: async (dir) => { if (git.error.has(dir)) throw new Error('git broke'); return !git.dirty.has(dir); },
         mergedIntoMain: async (dir) => ({ merged: git.merged.get(dir) ?? false, into: 'main', reason: 'branch alr744 is not contained in main' }),
       };

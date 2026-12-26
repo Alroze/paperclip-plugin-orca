@@ -60,6 +60,12 @@ export function register(ctx: PluginContext, svc: OrcaService): void {
     if (typeof p.companyId !== 'string' || !p.companyId) throw new Error('companyId is required');
     return loadCatalog(await svc.d.settings(p.companyId));
   });
+  // Dry run of the untracked-session sweep: what would be closed now, and why the others are kept. Closes nothing.
+  ctx.data.register('cleanup-preview', async (p) => {
+    if (typeof p.companyId !== 'string' || !p.companyId) throw new Error('companyId is required');
+    const s = await svc.d.settings(p.companyId);
+    return svc.ops.sweepUntracked(await svc.d.cli(s).list(), s, { dry: true });
+  });
   ctx.jobs.register('poll', () => inBackground(async () => { await svc.poll(); }));
 }
 

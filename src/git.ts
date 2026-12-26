@@ -1,5 +1,6 @@
 // Git checks for worktree removal. Read-only commands only.
 import { execFile } from 'node:child_process';
+import { stat } from 'node:fs/promises';
 
 export type GitRun = (args: string[], cwd: string) => Promise<{ code: number; stdout: string }>;
 
@@ -14,6 +15,8 @@ const realRun: GitRun = (args, cwd) =>
   });
 
 export interface Git {
+  /** Whether the folder still exists. */
+  pathExists(dir: string): Promise<boolean>;
   /** True when `git status` shows no modified, staged or untracked files. Throws when git cannot tell. */
   isClean(dir: string): Promise<boolean>;
   /** Whether HEAD of the checkout in `dir` is contained in the first existing main branch candidate. Throws when git cannot tell. */
@@ -27,6 +30,7 @@ export function makeGit(run: GitRun = realRun): Git {
     return r.stdout.trim();
   };
   return {
+    async pathExists(dir) { try { return (await stat(dir)).isDirectory(); } catch { return false; } },
     async isClean(dir) { return (await must(['status', '--porcelain', '--untracked-files=all'], dir)) === ''; },
     async mergedIntoMain(dir, candidates) {
       // The main checkout itself, and a detached HEAD, are never "merged work to remove".

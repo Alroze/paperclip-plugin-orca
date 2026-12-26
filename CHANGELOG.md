@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1
+
+- Automatic cleanup now also covers finished Orca sessions the plugin did not launch. A session is closed only when it is `done` and idle for `untrackedCloseAfterHours` (6), is a terminal with a handle, its worktree is under a `workspaceRoots` folder, it does not match `keepSessionPatterns` (`bot:`, `healthcheck`), no other session in its worktree is live, the worktree is clean (or gone), and no active watch or open worker tracks it. At most `untrackedCloseBatch` (10) per poll, oldest first. Chats are skipped and counted. Worktrees are never removed by this sweep; each close is logged, no comments are posted.
+- `autoCloseUntrackedSessions` (default true) switches it off.
+- Dry run: `POST /api/plugins/mzaferyahsi.orca/data/cleanup-preview` with `{"companyId": ...}` (body may be wrapped in `params`) lists what would be closed and why each other session is kept. Closes nothing.
+- Settings page: the new options in the Cleanup section.
+- The poller now lists agents each minute even when nothing is tracked (unless the sweep is off). Capabilities unchanged.
+
 ## 0.3.0
 
 - Settings page (company settings, "Orca bridge"): providers, models and roles matrix with caps and the sensitive-data rule, review rules with ordered reviewers, cleanup toggles. Provider and model dropdowns come from a read-only catalog (OpenCode config, Codex config, built-in Claude list).

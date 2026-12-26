@@ -1,6 +1,6 @@
 // Worker and worktree operations: launch, read, send, close, list, worktree create/remove, and the automatic cleanup.
 // Claim-before-act everywhere a second tick or tool call could repeat a destructive step.
-import type { OrcaCli } from './cli.ts';
+import type { OrcaCli, TerminalRow } from './cli.ts';
 import type { Settings } from './config.ts';
 import { entriesFor, guessProvider, providerOf, type Role, type Settings as Cfg } from './config.ts';
 import { checkLaunch, independenceCheck, needsNoSensitiveLine, NO_SENSITIVE_LINE, ruleKey, type Implementer } from './policy.ts';
@@ -413,11 +413,77 @@ export class Ops {
     }
   }
 
+  /**
+   * Finished Orca sessions the plugin did not launch. Decides for every listed session; with `dry` it closes nothing.
+   * A session is closed only when ALL hold: done and idle for untrackedCloseAfterHours; a terminal with a handle; its worktree under a
+   * workspace root; not a kept pattern; no live session in the same worktree; worktree clean (or gone); not tracked by an active watch or open worker.
+   */
+  async sweepUntracked(agents: OrcaAgent[], s: Settings, o: { dry: boolean }): Promise<SweepReport> {
+    const now = this.d.now();
+    const report: SweepReport = { enabled: s.autoCloseUntrackedSessions, wouldClose: [], closed: [], skipped: [], counts: {} };
+    const skip = (a: OrcaAgent, reason: string) => { report.skipped.push({ ...brief(a), reason }); report.counts[reason] = (report.counts[reason] ?? 0) + 1; };
+    const workers = (await this.d.store.listWorkers(undefined, { open: true }));
+    const watches = await this.d.store.listActive();
+    const git = this.d.git(s);
+    const cutoff = now - s.untrackedCloseAfterHours * HOUR;
+    const roots = s.workspaceRoots.map((r) => r.replace(/\/+$/, ''));
+    const keep = s.keepSessionPatterns.map((x) => x.toLowerCase());
+    const cands: { a: OrcaAgent; path: string }[] = [];
+    for (const a of [...agents].sort((x, y) => (x.updatedAt ?? 0) - (y.updatedAt ?? 0))) {
+      const path = worktreePath(a);
+      if (a.state !== 'done') { skip(a, `not done (${a.state})`); continue; }
+      if (a.updatedAt === undefined) { skip(a, 'no activity time'); continue; }
+      if (a.updatedAt > cutoff) { skip(a, `finished less than ${s.untrackedCloseAfterHours}h ago`); continue; }
+      if (a.kind === 'chat') { skip(a, 'chat (the CLI cannot close chats)'); continue; }
+      if (!path || !roots.some((r) => path.startsWith(`${r}/`))) { skip(a, 'worktree outside the workspace roots'); continue; }
+      const hay = [a.title, a.paneKey, a.workspace, a.repo, path].join('\n').toLowerCase();
+      const hit = keep.find((k) => hay.includes(k));
+      if (hit) { skip(a, `kept (matches "${hit}")`); continue; }
+      if (agents.some((b) => b.orcaSessionId !== a.orcaSessionId && worktreePath(b) === path && b.state !== 'done')) { skip(a, 'another session in the same worktree is active'); continue; }
+      if (workers.some((w) => w.sessionId === a.orcaSessionId || w.worktree === path) || watches.some((w) => w.target === a.orcaSessionId || w.target === path)) { skip(a, 'tracked by the plugin (watch or open worker)'); continue; }
+      cands.push({ a, path });
+    }
+    const dirty = new Map<string, string | null>();
+    const checked: { a: OrcaAgent; path: string }[] = [];
+    for (const c of cands) {
+      if (!dirty.has(c.path)) {
+        try { dirty.set(c.path, !(await git.pathExists(c.path)) || (await git.isClean(c.path)) ? null : 'worktree has uncommitted or untracked changes'); }
+        catch (e) { dirty.set(c.path, `git could not check the worktree (${err(e)})`); }
+      }
+      const why = dirty.get(c.path);
+      if (why) skip(c.a, why); else checked.push(c);
+    }
+    let terms: TerminalRow[] | null = null;
+    let cli: OrcaCli | null = null;
+    for (const c of checked) {
+      try {
+        cli ??= this.d.cli(s);
+        terms ??= await cli.terminals();
+      } catch (e) { skip(c.a, `terminal list failed (${err(e)})`); continue; }
+      const [tab, leaf] = (c.a.paneKey ?? '').split(':');
+      const handle = tab && leaf ? terms.find((t) => t.tabId === tab && t.leafId === leaf)?.handle : undefined;
+      if (!handle) { skip(c.a, 'no terminal handle (not open as a terminal)'); continue; }
+      if (report.wouldClose.length >= s.untrackedCloseBatch) { skip(c.a, 'over this minute\'s batch limit'); continue; }
+      report.wouldClose.push({ ...brief(c.a), handle, reason: 'done, idle, clean, untracked' });
+      if (o.dry || !s.autoCloseUntrackedSessions) continue;
+      try {
+        await cli.closeTerminal(handle);
+        report.closed.push(c.a.orcaSessionId);
+        this.d.log.info('untracked session closed', { session: c.a.orcaSessionId, worktree: c.path, title: c.a.title ?? null });
+      } catch (e) { this.d.log.warn('closing an untracked session failed; retried next tick', { session: c.a.orcaSessionId, error: err(e) }); }
+    }
+    return report;
+  }
+
   /** Session and worktree cleanup for one tick. Needs the Orca agent list from this tick. */
-  async cleanup(agents: OrcaAgent[]): Promise<void> {
+  async cleanup(agents: OrcaAgent[], first?: Settings): Promise<void> {
     if (this.cleaning) return;
     this.cleaning = true;
     try {
+      if (first?.autoCloseUntrackedSessions) {
+        try { await this.sweepUntracked(agents, first, { dry: false }); }
+        catch (e) { this.d.log.warn('untracked session sweep failed; retried next tick', { error: err(e) }); }
+      }
       const now = this.d.now();
       const sCache = new Map<string, Settings>();
       const settings = async (c: string) => { let s = sCache.get(c); if (!s) { s = await this.d.settings(c); sCache.set(c, s); } return s; };
@@ -465,6 +531,15 @@ export class Ops {
     } finally { this.cleaning = false; }
   }
 }
+
+export interface SweepReport {
+  enabled: boolean;
+  wouldClose: { session: string; title: string | null; worktree: string | null; handle: string; reason: string }[];
+  closed: string[];
+  skipped: { session: string; title: string | null; worktree: string | null; reason: string }[];
+  counts: Record<string, number>;
+}
+const brief = (a: OrcaAgent) => ({ session: a.orcaSessionId, title: a.title ?? null, worktree: worktreePath(a) });
 
 export function blankWorker(o: Partial<WorkerRow> & Pick<WorkerRow, 'id' | 'companyId' | 'issueId' | 'issueIdentifier' | 'agentId' | 'source' | 'launchedAt'>): WorkerRow {
   return { runId: null, agentKind: null, model: null, rule: null, dataClass: null, purpose: null, provider: null, reviewsWorkerId: null, worktree: null, repo: null, terminalHandle: null, sessionId: null, watchId: null,

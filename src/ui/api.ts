@@ -31,6 +31,8 @@ export async function saveSettings(companyId: string, s: Settings): Promise<void
   Object.assign(next, {
     providers: s.providers, models: s.models, reviewRules: s.reviewRules,
     autoCloseSessions: s.autoCloseSessions, closeAfterHours: s.closeAfterHours, autoRemoveMergedWorktrees: s.autoRemoveMergedWorktrees,
+    autoCloseUntrackedSessions: s.autoCloseUntrackedSessions, untrackedCloseAfterHours: s.untrackedCloseAfterHours, untrackedCloseBatch: s.untrackedCloseBatch,
+    workspaceRoots: s.workspaceRoots, keepSessionPatterns: s.keepSessionPatterns,
   });
   await call('POST', `/plugins/${PLUGIN_KEY}/config`, { companyId, configJson: next });
 }

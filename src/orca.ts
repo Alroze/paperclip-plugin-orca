@@ -9,6 +9,7 @@ export interface OrcaAgent {
   state: string;
   kind?: string;
   paneKey?: string;
+  title?: string;
   worktreeId?: string;
   workspace?: string;
   repo?: string;

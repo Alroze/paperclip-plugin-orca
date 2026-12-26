@@ -45,6 +45,14 @@ export interface Settings {
   autoRemoveMergedWorktrees: boolean;
   /** Repo name to its main branch. Repos not listed try `main`, then `master`. */
   mainBranches: Record<string, string>;
+  /** Close finished Orca sessions the plugin did not launch (see sweep rules in ops). */
+  autoCloseUntrackedSessions: boolean;
+  untrackedCloseAfterHours: number;
+  untrackedCloseBatch: number;
+  /** Only sessions whose worktree is under one of these folders are ever swept. */
+  workspaceRoots: string[];
+  /** Sessions whose title, pane key, workspace, repo or path contains one of these (case-insensitive) are kept. */
+  keepSessionPatterns: string[];
   /** Files the model catalog reads (read only). */
   opencodeConfigPath: string;
   codexConfigPath: string;
@@ -109,6 +117,11 @@ export const DEFAULTS: Settings = {
   closeAfterHours: 2,
   autoRemoveMergedWorktrees: true,
   mainBranches: {},
+  autoCloseUntrackedSessions: true,
+  untrackedCloseAfterHours: 6,
+  untrackedCloseBatch: 10,
+  workspaceRoots: ['/home/paperclip/orca/workspaces'],
+  keepSessionPatterns: ['bot:', 'healthcheck'],
   opencodeConfigPath: '',
   codexConfigPath: '',
 };
@@ -193,6 +206,11 @@ export function parseSettings(raw: unknown): Settings {
     closeAfterHours: int(r.closeAfterHours, DEFAULTS.closeAfterHours, 1, 720),
     autoRemoveMergedWorktrees: bool(r.autoRemoveMergedWorktrees, DEFAULTS.autoRemoveMergedWorktrees),
     mainBranches: Object.fromEntries(Object.entries(obj(r.mainBranches) ?? {}).filter(([, b]) => typeof b === 'string' && b.trim()).map(([k, b]) => [k, (b as string).trim()])),
+    autoCloseUntrackedSessions: bool(r.autoCloseUntrackedSessions, DEFAULTS.autoCloseUntrackedSessions),
+    untrackedCloseAfterHours: int(r.untrackedCloseAfterHours, DEFAULTS.untrackedCloseAfterHours, 1, 8760),
+    untrackedCloseBatch: int(r.untrackedCloseBatch, DEFAULTS.untrackedCloseBatch, 1, 200),
+    workspaceRoots: strs(r.workspaceRoots)?.map((x) => x.replace(/\/+$/, '')).filter(Boolean) ?? DEFAULTS.workspaceRoots,
+    keepSessionPatterns: strs(r.keepSessionPatterns) ?? DEFAULTS.keepSessionPatterns,
     opencodeConfigPath: text(r.opencodeConfigPath, ''),
     codexConfigPath: text(r.codexConfigPath, ''),
   };

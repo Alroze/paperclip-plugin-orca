@@ -142,9 +142,10 @@ export class OrcaService {
       const watches = await this.d.store.listActive();
       const workers = await this.d.store.listWorkers(undefined, { open: true });
       const trees = await this.d.store.listWorktrees(undefined, { open: true });
-      const first = watches[0]?.companyId ?? workers[0]?.companyId ?? trees[0]?.companyId;
-      if (!first) return { checked: 0, hits: 0, cliOk: true };
+      const first = watches[0]?.companyId ?? workers[0]?.companyId ?? trees[0]?.companyId ?? (await this.d.store.listWorkers(undefined))[0]?.companyId;
       const s = await this.d.settings(first);
+      // With nothing tracked and the untracked sweep off there is nothing to do.
+      if (!watches.length && !workers.length && !trees.length && !s.autoCloseUntrackedSessions) return { checked: 0, hits: 0, cliOk: true };
       this.lastSettings = s;
       let agents: OrcaAgent[] | null = null;
       try {
@@ -171,7 +172,7 @@ export class OrcaService {
       }
       // Cleanup runs even with no active watch: a fired watch leaves a session to close and a worktree to remove.
       if (agents) {
-        try { await this.ops.cleanup(agents); }
+        try { await this.ops.cleanup(agents, s); }
         catch (e) { this.d.log.warn('cleanup failed; retried next tick', { error: String(e instanceof Error ? e.message : e).slice(0, 200) }); }
       }
       return { checked: watches.length, hits, cliOk: agents !== null };

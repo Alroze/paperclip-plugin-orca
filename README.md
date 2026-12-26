@@ -83,6 +83,11 @@ The model catalog is discovered from read-only files: OpenCode models from `prov
 | `autoCloseSessions` | true |
 | `closeAfterHours` | 2 |
 | `autoRemoveMergedWorktrees` | true |
+| `autoCloseUntrackedSessions` | true (close finished sessions the plugin did not launch) |
+| `untrackedCloseAfterHours` | 6 |
+| `untrackedCloseBatch` | 10 per poll |
+| `workspaceRoots` | `["/home/paperclip/orca/workspaces"]` |
+| `keepSessionPatterns` | `["bot:", "healthcheck"]` |
 | `mainBranches` | `{}`; repos not listed try `main`, then `master` |
 
 ## Capabilities
@@ -104,3 +109,7 @@ npm run typecheck && npm test && npm run build && npm run pack:check
 Install the built folder with the Paperclip plugin installer (not done by this repo). Migrating from the shell bridge: re-register live watches with `orca_watch_add`, then stop `orca-bridge.timer`.
 
 The settings page is the only UI; watches are visible through `orca_watch_list`.
+
+## Untracked session cleanup (0.3.1)
+
+Finished sessions the plugin did not launch are closed when: state `done` and idle past `untrackedCloseAfterHours`; terminal with a handle (chats are skipped); worktree under `workspaceRoots`; no `keepSessionPatterns` match (case-insensitive, over title, pane, workspace, repo, path); no live session in the same worktree; worktree clean or gone; not tracked by an active watch or open worker. Worktrees are never removed here. Dry run: `POST /api/plugins/mzaferyahsi.orca/data/cleanup-preview` with `{"companyId": "..."}`.

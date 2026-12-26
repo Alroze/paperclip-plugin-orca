@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -520,6 +520,46 @@
       "codexConfigPath": {
         "type": "string",
         "title": "Codex config file the model catalog reads (default: <home>/.orca/codex/config.toml)"
+      },
+      "autoCloseUntrackedSessions": {
+        "type": "boolean",
+        "title": "Close finished Orca sessions the plugin did not launch",
+        "default": true
+      },
+      "untrackedCloseAfterHours": {
+        "type": "integer",
+        "title": "Hours a session must have been done before it is closed",
+        "minimum": 1,
+        "maximum": 8760,
+        "default": 6
+      },
+      "untrackedCloseBatch": {
+        "type": "integer",
+        "title": "Most sessions closed per minute",
+        "minimum": 1,
+        "maximum": 200,
+        "default": 10
+      },
+      "workspaceRoots": {
+        "type": "array",
+        "title": "Only sessions in worktrees under these folders are swept",
+        "items": {
+          "type": "string"
+        },
+        "default": [
+          "/home/paperclip/orca/workspaces"
+        ]
+      },
+      "keepSessionPatterns": {
+        "type": "array",
+        "title": "Never close sessions whose title, pane, workspace or path contains one of these",
+        "items": {
+          "type": "string"
+        },
+        "default": [
+          "bot:",
+          "healthcheck"
+        ]
       }
     }
   },
