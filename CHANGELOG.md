@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- Main left menu entry **Orca bridge** (slot `sidebar`) opening a lanes page at `/<company>/orca-bridge` (slot `page`). The page shows, for the current company: active workers per role (Development, Review, QA, Security, Plan, and watched sessions with no role when there are any); every model lane from the settings with active against its cap (or "no cap"), provider, which roles its active workers are doing and how many are open, so idle lanes and their caps are visible too; and the active workers, longest running first, with a link to the task, model, role, Orca state and how long each has run. Refreshes every 30 seconds while the tab is visible, and on the Refresh button.
+- "Active" is the same rule the lane cap uses at launch (`isRunning`, now shared from `ops.ts`): the Orca session is `working`, or the worker has not reported yet and was launched less than 10 minutes ago. Lane membership is the cap's own test (`inLane`: launched by the plugin under that model entry). Workers without a purpose implement only if the plugin launched them (shared `workerRole` / `isImpl`).
+- New data handler `lanes-status` (`{companyId}`): one `orca agent list` per call, read only. When the CLI fails it returns the open workers on record with active counts unknown and `cli.ok: false` plus the error, and the page says so.
+- New capabilities: `ui.sidebar.register` (the menu entry) and `ui.page.register` (the page). An install that already has 0.4.x needs these approved on upgrade.
+
 ## 0.4.2
 
 - A review may name a task in `reviews`, for work done outside a plugin worker (for example commits made in the agent's own run). The reviewer is checked against every implementing worker known on that task; with none known, the implementer is unknown and only the fallback reviewer may review it.

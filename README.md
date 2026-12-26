@@ -63,6 +63,16 @@ Company settings, "Orca bridge" (`/company/settings/orca`). Top to bottom: a sav
 
 The model catalog is discovered from read-only files: OpenCode models from `providers.<name>.models` in `~/.config/opencode/opencode.json` (as `<name>/<id>`; model names such as "GLM-5.3" hint the provider), Codex models from the `model` and `review_model` lines of `~/.orca/codex/config.toml`, Claude models from a built-in list, plus every model already in the settings. Paths come from `orcaHome` or `opencodeConfigPath` / `codexConfigPath`.
 
+### Lanes page (0.5.0)
+
+**Orca bridge** in the main left menu opens `/<company>/orca-bridge`: how many Orca workers are active right now for the company.
+
+- **Active by role:** Development (implement), Review, QA, Security, Plan, each with how many are open; a "Watched (no role)" tile appears when sessions registered with `orca_watch_add` are tracked.
+- **Model lanes:** every model in the settings, idle ones included: active / cap (or "no cap"), provider, what its active workers are doing (for example "1 review, 1 security") and open workers. A full lane is marked. Lanes removed from the settings still show while they have open workers.
+- **Active workers:** task (link), model, role, Orca state and how long it has run, longest running first.
+
+Active means what the lane cap means at launch: the worker's Orca session is `working`, or it has not reported yet and was launched less than 10 minutes ago. Only workers the plugin launched count against a lane. The page refreshes every 30 seconds while visible and has a Refresh button. Data comes from the `lanes-status` handler (one `orca agent list` per request; read only). If the CLI fails, the page shows the error and the open workers on record with their state unknown.
+
 ### Automatic cleanup (in the minute job)
 
 - **Sessions:** a tracked worker is closed once it is `done`, its watch fired with outcome finished, no new watch or send exists for it, and either it was collected with `orca_worker_read` or `closeAfterHours` passed since the watch fired. Working, waiting and blocked sessions are never closed. Chats cannot be closed from the CLI and are only forgotten. Routine closes post nothing; they are logged.
@@ -92,7 +102,7 @@ The model catalog is discovered from read-only files: OpenCode models from `prov
 
 ## Capabilities
 
-`agent.tools.register`, `jobs.schedule`, `issues.read`, `issue.comments.create`, `issues.wakeup`, `database.namespace.read|write|migrate`.
+`agent.tools.register`, `jobs.schedule`, `issues.read`, `issue.comments.create`, `issues.wakeup`, `database.namespace.read|write|migrate`, `instance.settings.register` (settings pages), `ui.sidebar.register` and `ui.page.register` (menu entry and lanes page, 0.5.0).
 
 ## Storage
 
@@ -108,7 +118,7 @@ npm run typecheck && npm test && npm run build && npm run pack:check
 
 Install the built folder with the Paperclip plugin installer (not done by this repo). Migrating from the shell bridge: re-register live watches with `orca_watch_add`, then stop `orca-bridge.timer`.
 
-The settings page is the only UI; watches are visible through `orca_watch_list`.
+The UI is the settings page and the lanes page; watches are visible through `orca_watch_list`.
 
 ## Untracked session cleanup (0.3.1)
 

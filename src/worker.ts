@@ -4,6 +4,7 @@ import { DEFAULTS, parseSettings, validateSettings } from './config.ts';
 import { loadCatalog } from './catalog.ts';
 import { makeCli } from './cli.ts';
 import { makeGit } from './git.ts';
+import { lanesStatus } from './lanes.ts';
 import { NS } from './namespace.ts';
 import { withActingAgent } from './acting.ts';
 import { inBackground, withScopeRetry } from './scope-retry.ts';
@@ -79,6 +80,11 @@ export function register(ctx: PluginContext, svc: OrcaService): void {
     if (typeof p.companyId !== 'string' || !p.companyId) throw new Error('companyId is required');
     const s = await svc.d.settings(p.companyId);
     return svc.ops.sweepUntracked(await svc.d.cli(s).list(), s, { dry: true });
+  });
+  // The lanes page: active workers per role and per model lane. One Orca CLI list per call; reads only.
+  ctx.data.register('lanes-status', async (p) => {
+    if (typeof p.companyId !== 'string' || !p.companyId) throw new Error('companyId is required');
+    return lanesStatus(svc, p.companyId);
   });
   ctx.jobs.register('poll', () => inBackground(async () => { await svc.poll(); }));
 }

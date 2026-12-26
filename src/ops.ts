@@ -2,7 +2,7 @@
 // Claim-before-act everywhere a second tick or tool call could repeat a destructive step.
 import type { OrcaCli, TerminalRow } from './cli.ts';
 import type { Settings } from './config.ts';
-import { entriesFor, guessProvider, providerOf, type Role, type Settings as Cfg } from './config.ts';
+import { ROLES, entriesFor, guessProvider, providerOf, type Role, type Settings as Cfg } from './config.ts';
 import { checkLaunch, independenceCheck, needsNoSensitiveLine, NO_SENSITIVE_LINE, ruleKey, unknownImplementerCheck, type Implementer } from './policy.ts';
 import { worktreePath, type OrcaAgent } from './orca.ts';
 import type { OrcaService, RunCtx, ToolOut, IssueInfo } from './service.ts';
@@ -16,7 +16,28 @@ const STALE_CLAIM_MS = 10 * 60_000;
 const RECHECK_MS = 10 * 60_000;
 const MAX_REMOVALS_PER_TICK = 3;
 const READ_LIMIT = 6000;
-const STARTING_GRACE_MS = 10 * 60_000;
+/** An unreported launched worker counts as running for this long after its launch. */
+export const STARTING_GRACE_MS = 10 * 60_000;
+
+/**
+ * Whether a worker counts as running now: the lane cap check and the lanes page both use this.
+ * Running = its Orca session is `working`, or it has no session yet and was launched within STARTING_GRACE_MS.
+ */
+export function isRunning(w: Pick<WorkerRow, 'sessionId' | 'launchedAt'>, agents: OrcaAgent[], now: number): boolean {
+  const a = w.sessionId ? agents.find((x) => x.orcaSessionId === w.sessionId) : undefined;
+  if (a) return a.state === 'working';
+  if (w.sessionId) return false;
+  return now - w.launchedAt < STARTING_GRACE_MS;
+}
+
+/** The role a worker does. Workers without a purpose (launched before 0.3.0) implement if the plugin launched them; watched ones have none. */
+export function workerRole(w: Pick<WorkerRow, 'purpose' | 'source'>): Role | null {
+  if (w.purpose === null) return w.source === 'launched' ? 'implement' : null;
+  return (ROLES as readonly string[]).includes(w.purpose) ? w.purpose as Role : null;
+}
+export const isImpl = (w: Pick<WorkerRow, 'purpose' | 'source'>): boolean => workerRole(w) === 'implement';
+/** Workers that count against a model's lane cap: the ones the plugin launched under that model entry (ruleKey). */
+export const inLane = (w: Pick<WorkerRow, 'source' | 'rule'>, laneKey: string): boolean => w.source === 'launched' && w.rule === laneKey;
 
 const fail = (error: string): ToolOut => ({ error });
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
@@ -151,7 +172,7 @@ export class Ops {
     const now = this.d.now();
     const rule = check.entry;
     if (rule.maxConcurrent) {
-      const running = open.filter((w) => w.source === 'launched' && w.rule === ruleKey(rule) && this.isRunning(w, agents, now)).length;
+      const running = open.filter((w) => inLane(w, ruleKey(rule)) && isRunning(w, agents, now)).length;
       if (running >= rule.maxConcurrent) return fail(`Lane full: ${running} of ${rule.maxConcurrent} ${rule.model} workers are running company-wide. Wait for one to finish; check orca_workers_list.`);
     }
     const busy = agents.find((a) => worktreePath(a) === tree.path && a.state === 'working');
@@ -214,7 +235,6 @@ export class Ops {
       const provider = w.provider ?? entriesFor(s, w.agentKind, w.model)[0]?.provider ?? guessProvider(w.agentKind, w.model);
       return { agent: w.agentKind, model: w.model, provider, label: `${w.model} (${providerOf(s, provider)?.name ?? provider})` };
     };
-    const isImpl = (w: WorkerRow) => w.purpose === 'implement' || (w.purpose === null && w.source === 'launched');
     if (purpose === 'review') {
       if (!ref) return { error: 'purpose "review" needs reviews: the worker id or session of the work being reviewed.' };
       const w = await this.findWorker(companyId, ref, false);
@@ -252,14 +272,6 @@ export class Ops {
     const seen = new Map<string, Implementer>();
     for (const w of [...direct, ...sharing]) { const i = toImpl(w); if (i) seen.set(`${i.agent}:${i.model}`, i); }
     return { implementers: [...seen.values()], reviewed, label };
-  }
-
-  /** A launched worker counts against its lane while it works, or while it has not reported yet and was launched recently. */
-  private isRunning(w: WorkerRow, agents: OrcaAgent[], now: number): boolean {
-    const a = w.sessionId ? agents.find((x) => x.orcaSessionId === w.sessionId) : undefined;
-    if (a) return a.state === 'working';
-    if (w.sessionId) return false;
-    return now - w.launchedAt < STARTING_GRACE_MS;
   }
 
   async read(params: unknown, run: RunCtx): Promise<ToolOut> {

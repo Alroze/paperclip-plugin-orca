@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.4.2",
+  "version": "0.5.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -17,7 +17,9 @@
     "database.namespace.read",
     "database.namespace.write",
     "database.namespace.migrate",
-    "instance.settings.register"
+    "instance.settings.register",
+    "ui.sidebar.register",
+    "ui.page.register"
   ],
   "entrypoints": {
     "worker": "./dist/worker.js",
@@ -582,6 +584,19 @@
         "displayName": "Orca bridge",
         "exportName": "OrcaSettings",
         "routePath": "orca"
+      },
+      {
+        "type": "sidebar",
+        "id": "orca-sidebar",
+        "displayName": "Orca bridge",
+        "exportName": "OrcaSidebarLink"
+      },
+      {
+        "type": "page",
+        "id": "orca-lanes-page",
+        "displayName": "Orca bridge",
+        "exportName": "OrcaLanesPage",
+        "routePath": "orca-bridge"
       }
     ]
   }

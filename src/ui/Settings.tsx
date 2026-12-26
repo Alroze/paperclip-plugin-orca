@@ -4,28 +4,8 @@ import { usePluginData, useHostNavigation, type PluginPageProps, type PluginSett
 import { AGENTS, DEFAULTS, ROLES, entryKey, mkey, providerOf, rolesOf, validateSettings, type ModelEntry, type Provider, type ReviewRule, type Role, type Settings } from '../config.ts';
 import type { Catalog } from '../catalog.ts';
 import { loadSettings, saveSettings } from './api.ts';
+import { css } from './style.ts';
 
-const css = `
-.orca{display:grid;gap:16px;font-size:13px;min-width:0;max-width:1180px;padding:2px;color:var(--foreground)}.orca *{box-sizing:border-box}
-.orca h2{font-size:18px;margin:0}.orca h3{font-size:14px;font-weight:600;margin:0}.orca p{margin:0}.orca .muted{color:var(--muted-foreground)}.orca .hint{color:var(--muted-foreground);font-size:12px}
-.orca button,.orca select,.orca input{font:inherit}.orca :focus-visible{outline:2px solid var(--ring,#2563eb);outline-offset:2px}
-.orca .card{border:1px solid var(--border);border-radius:10px;padding:14px 16px;display:grid;gap:10px;min-width:0}
-.orca .row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}.orca .spread{justify-content:space-between}
-.orca .btn{padding:5px 11px;min-height:30px;border:1px solid var(--border);border-radius:6px;background:transparent;color:var(--foreground);cursor:pointer}
-.orca .btn:hover:not(:disabled){background:var(--accent)}.orca .btn.primary{background:var(--primary);color:var(--primary-foreground);border-color:var(--primary)}
-.orca .btn:disabled{opacity:.5;cursor:not-allowed}.orca .btn.small{padding:2px 8px;min-height:24px}
-.orca input[type=text],.orca input[type=number],.orca select{padding:4px 7px;min-height:28px;border:1px solid var(--border);border-radius:6px;background:var(--background);color:var(--foreground);max-width:100%;min-width:0}
-.orca input[type=number]{width:70px}
-.orca .scroll{overflow-x:auto;max-width:100%}.orca table{border-collapse:collapse;width:100%}
-.orca th,.orca td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:middle}
-.orca th{font-weight:600;color:var(--muted-foreground);white-space:nowrap}.orca td.c,.orca th.c{text-align:center}
-.orca tr.prov td{background:var(--accent);font-weight:600}.orca tr.model td:first-child{padding-left:26px}
-.orca .inh{opacity:.55}
-.orca .banner{border:1px solid var(--border);border-left-width:4px;border-radius:6px;padding:10px 12px;display:grid;gap:4px}
-.orca .banner.error{border-left-color:var(--destructive)}.orca .banner.ok{border-left-color:#16a34a}.orca .banner.info{border-left-color:#2563eb}
-.orca .rule{border:1px solid var(--border);border-radius:8px;padding:10px 12px;display:grid;gap:8px}
-.orca .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-`;
 
 const ROLE_LABEL: Record<Role, string> = { implement: 'Implement', review: 'Review', qa: 'QA', security: 'Security', plan: 'Plan' };
 const CUSTOM = '__custom__';
