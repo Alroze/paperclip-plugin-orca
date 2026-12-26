@@ -2,7 +2,7 @@ import { DEFAULTS, type Settings } from '../src/config.ts';
 import type { Progress } from '../src/detect.ts';
 import type { OrcaAgent } from '../src/orca.ts';
 import { OrcaService, type Deps, type IssueInfo, type RunCtx } from '../src/service.ts';
-import type { NewWatch, Store, WatchRow, WorkerPatch, WorkerRow, WorktreeRow } from '../src/store.ts';
+import type { NewWatch, Store, WatchRow, WorkerPatch, WorkerQuery, WorkerRow, WorktreeRow } from '../src/store.ts';
 import type { OrcaCli, TerminalRow, WorktreeRow as OrcaWorktree } from '../src/cli.ts';
 import type { Git } from '../src/git.ts';
 
@@ -43,8 +43,9 @@ export class MemStore implements Store {
   workers: WorkerRow[] = [];
   trees: WorktreeRow[] = [];
   async insertWorker(w: WorkerRow) { this.workers.push({ ...w }); }
-  async listWorkers(companyId: string | undefined, o: { open?: boolean; issueId?: string } = {}) {
-    return this.workers.filter((w) => (!companyId || w.companyId === companyId) && (!o.issueId || w.issueId === o.issueId) && (!o.open || w.closedAt === null));
+  async listWorkers(companyId: string | undefined, o: WorkerQuery = {}) {
+    return this.workers.filter((w) => (!companyId || w.companyId === companyId) && (!o.issueId || w.issueId === o.issueId) && (!o.open || w.closedAt === null)
+      && (o.launchedSince === undefined || w.launchedAt >= o.launchedSince) && (o.activeSince === undefined || w.closedAt === null || w.closedAt >= o.activeSince));
   }
   async updateWorker(id: string, patch: WorkerPatch) { Object.assign(this.workers.find((w) => w.id === id)!, patch); }
   async claimWorkerClose(id: string, nowMs: number, staleMs: number) {

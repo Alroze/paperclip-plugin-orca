@@ -1,7 +1,7 @@
 // The lanes page: how many workers are active per role and per model lane, for one company. Read only.
 // "Active" is isRunning from ops.ts, the same test the lane cap uses at launch; lane membership is inLane, also from there.
-import { ROLES, entryKey, providerOf, type Role, type Settings } from './config.ts';
-import { inLane, isRunning, workerRole } from './ops.ts';
+import { ROLES, capacityOf, entryKey, providerOf, type Role, type Settings } from './config.ts';
+import { dailyUse, inLane, isRunning, launchesToday, occupancy, utcDayStart, workerRole } from './capacity.ts';
 import type { OrcaAgent } from './orca.ts';
 import type { OrcaService } from './service.ts';
 import type { WorkerRow } from './store.ts';
@@ -40,12 +40,33 @@ export interface WorkerStatus {
   launchedAt: number;
   runningMs: number;
 }
+export interface DailyLimitStatus {
+  provider: string; providerName: string; role: Role; label: string;
+  /** Launches today (UTC) by the plugin for this provider and role, failed launches excluded. */
+  used: number;
+  /** null: no limit. */
+  limit: number | null;
+}
+export interface RoleLaneStatus {
+  role: Role; label: string;
+  lanes: { n: number; key: string; model: string; agent: string; providerName: string;
+    /** null when free, or when the CLI could not be read (then known is false). */
+    busy: { task: string; issueId: string; workerId: string } | null }[];
+  /** Running workers of the role without a lane (lanes changed since they started). */
+  overflow: number;
+}
 export interface LanesStatus {
   companyId: string;
   generatedAt: number;
   cli: { ok: boolean; error: string | null };
   roles: RoleCount[];
   lanes: LaneStatus[];
+  /** Role lanes when they are set in the settings; null when lanes are not set (maxConcurrent caps). */
+  roleLanes: RoleLaneStatus[] | null;
+  /** Every provider and role, with its limit (null = no limit) and launches today. */
+  daily: DailyLimitStatus[];
+  /** When the daily counts start again (next 00:00 UTC). */
+  dailyResetsAt: number;
   /** Active workers when the CLI answered; every open worker (state unknown) when it did not. Longest running first. */
   workers: WorkerStatus[];
 }
@@ -57,14 +78,16 @@ export async function lanesStatus(svc: OrcaService, companyId: string): Promise<
   const d = svc.d;
   const s = await d.settings(companyId);
   const open = await d.store.listWorkers(companyId, { open: true });
+  const now = d.now();
+  const today = await d.store.listWorkers(companyId, { launchedSince: utcDayStart(now) });
   let agents: OrcaAgent[] | null = null;
   let cliError: string | null = null;
   try { agents = await d.cli(s).list(); } catch (e) { cliError = err(e); }
-  return summarise(s, companyId, open, agents, cliError, d.now());
+  return summarise(s, companyId, open, agents, cliError, now, today);
 }
 
 /** Pure part of lanesStatus. agents null = the CLI failed: open counts only, active unknown. */
-export function summarise(s: Settings, companyId: string, open: WorkerRow[], agents: OrcaAgent[] | null, cliError: string | null, now: number): LanesStatus {
+export function summarise(s: Settings, companyId: string, open: WorkerRow[], agents: OrcaAgent[] | null, cliError: string | null, now: number, today: WorkerRow[] = []): LanesStatus {
   const ok = agents !== null;
   const list = agents ?? [];
   const activeOf = (w: WorkerRow): boolean | null => (ok ? isRunning(w, list, now) : null);
@@ -94,7 +117,7 @@ export function summarise(s: Settings, companyId: string, open: WorkerRow[], age
     const key = entryKey(m);
     if (seen.has(key)) continue;
     seen.add(key);
-    lanes.push(lane(key, m.agent, m.model, m.provider, m.maxConcurrent ?? null, true));
+    lanes.push(lane(key, m.agent, m.model, m.provider, capacityOf(s, key), true));
   }
   // Lanes removed from the settings that still have open launched workers.
   for (const { w } of rows) {
@@ -112,5 +135,22 @@ export function summarise(s: Settings, companyId: string, open: WorkerRow[], age
     active, launchedAt: w.launchedAt, runningMs: Math.max(0, now - w.launchedAt),
   }));
 
-  return { companyId, generatedAt: now, cli: { ok, error: cliError }, roles, lanes, workers };
+  // Role lanes: who holds which lane, by the same placement the launch uses. Unknown (all shown free, busy null) when the CLI failed.
+  const occ = occupancy(s, open, list, now);
+  const byKey = new Map(s.models.map((m) => [entryKey(m), m]));
+  const roleLanes: RoleLaneStatus[] | null = occ && ROLES.map((role) => ({
+    role, label: ROLE_LABELS[role], overflow: ok ? occ[role].overflow.length : 0,
+    lanes: occ[role].slots.map((x) => {
+      const m = byKey.get(x.model);
+      return { n: x.n, key: x.model, model: m?.model ?? x.model, agent: m?.agent ?? x.model.split(':')[0]!, providerName: m ? providerOf(s, m.provider)?.name ?? m.provider : '?',
+        busy: ok && x.worker ? { task: x.worker.issueIdentifier, issueId: x.worker.issueId, workerId: x.worker.id } : null };
+    }),
+  }));
+  const counts = launchesToday(s, today, now);
+  const daily: DailyLimitStatus[] = s.providers.flatMap((p) => ROLES.map((role) => {
+    const u = dailyUse(s, counts, p.id, role);
+    return { provider: p.id, providerName: p.name, role, label: ROLE_LABELS[role], used: u.used, limit: u.limit || null };
+  }));
+
+  return { companyId, generatedAt: now, cli: { ok, error: cliError }, roles, lanes, workers, roleLanes, daily, dailyResetsAt: utcDayStart(now) + 86_400_000 };
 }

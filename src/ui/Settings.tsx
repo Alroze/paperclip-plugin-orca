@@ -1,7 +1,7 @@
 // Company settings: providers and roles, worker lanes and caps, review rules, cleanup. One screen.
 import { useEffect, useMemo, useState } from 'react';
 import { usePluginData, useHostNavigation, type PluginPageProps, type PluginSettingsPageProps } from '@paperclipai/plugin-sdk/ui';
-import { AGENTS, DEFAULTS, ROLES, entryKey, mkey, providerOf, rolesOf, validateSettings, type ModelEntry, type Provider, type ReviewRule, type Role, type Settings } from '../config.ts';
+import { AGENTS, DEFAULTS, ROLES, ROLE_NAMES, capacityOf, entryKey, mkey, proposeLanes, providerOf, rolesOf, validateSettings, type ModelEntry, type Provider, type ReviewRule, type Role, type RoleLanes, type Settings } from '../config.ts';
 import type { Catalog } from '../catalog.ts';
 import { loadSettings, saveSettings } from './api.ts';
 import { css } from './style.ts';
@@ -60,8 +60,10 @@ function ModelRow({ s, i, catalog, set }: { s: Draft; i: number; catalog: Catalo
         </select>
       </td>
       <RoleBoxes label={label} value={eff} inherited={!m.roles} onChange={(r) => patch(withRoles(m, sameRoles(r, providerOf(s, m.provider)?.roles ?? []) ? undefined : r))} />
-      <td><input type="number" min={1} value={m.maxConcurrent ?? ''} placeholder="no cap" aria-label={`${label}: most at once`}
-        onChange={(e) => { const n = Number(e.target.value); set((d) => ({ ...d, models: d.models.map((x, j) => { if (j !== i) return x; const { maxConcurrent: _drop, ...rest } = x; return Number.isInteger(n) && n >= 1 ? { ...rest, maxConcurrent: n } : rest; }) })); }} /></td>
+      <td>{s.lanes
+        ? <span className="hint" title="Role lanes are set, so the lanes decide how many run at once">{capacityOf(s, entryKey(m))} (lanes)</span>
+        : <input type="number" min={1} value={m.maxConcurrent ?? ''} placeholder="no cap" aria-label={`${label}: most at once`}
+        onChange={(e) => { const n = Number(e.target.value); set((d) => ({ ...d, models: d.models.map((x, j) => { if (j !== i) return x; const { maxConcurrent: _drop, ...rest } = x; return Number.isInteger(n) && n >= 1 ? { ...rest, maxConcurrent: n } : rest; }) })); }} />}</td>
       <td>
         <select value={m.sensitive} aria-label={`${label}: sensitive data`} onChange={(e) => patch({ sensitive: e.target.value === 'allowed' ? 'allowed' : 'never' })}>
           <option value="allowed">Allowed</option><option value="never">Never</option>
@@ -83,7 +85,7 @@ function LanesCard({ s, catalog, set }: { s: Draft; catalog: Catalog | undefined
   return (
     <section className="card" aria-labelledby="orca-lanes">
       <h3 id="orca-lanes">Providers, models and roles</h3>
-      <p className="hint">A provider is the vendor behind a model. Its roles apply to all its models; tick a box on a model to override them (greyed boxes are inherited). A launch is refused unless the model has the role. Order is the preference order for QA and security workers. "Never" keeps statements, personal data and secrets away from that model. Max at once is company-wide; blank means no cap.</p>
+      <p className="hint">A provider is the vendor behind a model. Its roles apply to all its models; tick a box on a model to override them (greyed boxes are inherited). A launch is refused unless the model has the role. Order is the preference order for QA and security workers. "Never" keeps statements, personal data and secrets away from that model. Max at once is company-wide; blank means no cap. Once role lanes are set (below), the lanes decide it instead. Workers per day limits a provider's launches for each role (0 = no limit).</p>
       <div className="scroll">
         <table>
           <thead><tr><th>Provider / model and launcher</th><th>Provider</th>{ROLES.map((r) => <th className="c" key={r}>{ROLE_LABEL[r]}</th>)}<th>Max at once</th><th>Sensitive data</th><th><span className="sr">Actions</span></th></tr></thead>
@@ -117,7 +119,97 @@ function ProviderBlock({ s, p, pi, catalog, set }: { s: Draft; p: Provider; pi: 
           </div>
         </td>
       </tr>
+      <DailyLimitsRow s={s} p={p} pi={pi} set={set} />
       {rows.map(({ i }) => <ModelRow key={`m${i}`} s={s} i={i} catalog={catalog} set={set} />)}
+    </>
+  );
+}
+
+/** The roles a provider can take: its own roles plus any role one of its models has. */
+const providerRoles = (s: Draft, p: Provider): Role[] => ROLES.filter((r) => p.roles.includes(r) || s.models.some((m) => m.provider === p.id && rolesOf(s, m).includes(r)));
+
+function DailyLimitsRow({ s, p, pi, set }: { s: Draft; p: Provider; pi: number; set: (f: (d: Draft) => Draft) => void }) {
+  const can = providerRoles(s, p);
+  const setLimit = (r: Role, n: number) => set((d) => ({ ...d, providers: d.providers.map((y, j) => {
+    if (j !== pi) return y;
+    const { dailyLimits: _drop, ...rest } = y;
+    const next = { ...(y.dailyLimits ?? {}) };
+    if (Number.isInteger(n) && n >= 1) next[r] = n; else delete next[r];
+    return Object.keys(next).length ? { ...rest, dailyLimits: next } : rest;
+  }) }));
+  if (!can.length) return null;
+  return (
+    <tr className="limits">
+      <td colSpan={2}><span className="hint" id={`orca-dl-${pi}`}>Workers per day for this role. 0 = no limit. Resets 00:00 UTC.</span></td>
+      {ROLES.map((r) => (
+        <td className="c" key={r}>
+          {can.includes(r)
+            ? <input type="number" min={0} step={1} value={p.dailyLimits?.[r] ?? 0} aria-label={`${p.name}: ${ROLE_LABEL[r]} workers per day (0 = no limit)`} aria-describedby={`orca-dl-${pi}`}
+                onChange={(e) => setLimit(r, Math.floor(Number(e.target.value)))} />
+            : null}
+        </td>
+      ))}
+      <td /><td /><td />
+    </tr>
+  );
+}
+
+const emptyLanes = (): RoleLanes => ({ implement: [], review: [], qa: [], security: [], plan: [] });
+
+function RoleLanesCards({ s, set, say }: { s: Draft; set: (f: (d: Draft) => Draft) => void; say: (text: string) => void }) {
+  const label = (k: string) => { const e = s.models.find((m) => entryKey(m) === k); return e ? `${e.model} (${providerOf(s, e.provider)?.name ?? e.provider})` : `${k} (not listed)`; };
+  const totals = s.lanes ? [...new Set(ROLES.flatMap((r) => s.lanes![r].map((l) => l.model)))].map((k) => `${label(k)} ${capacityOf(s, k)}`) : [];
+  const patch = (r: Role, f: (l: RoleLanes[Role]) => RoleLanes[Role]) => set((d) => ({ ...d, lanes: { ...(d.lanes ?? emptyLanes()), [r]: f((d.lanes ?? emptyLanes())[r]) } }));
+  return (
+    <>
+      <section className="card" aria-labelledby="orca-role-lanes">
+        <h3 id="orca-role-lanes">Lanes per role</h3>
+        <p className="hint">A lane is one worker at a time for one role. Each role has its own numbered lanes; the number is the preference order, and agents use the lowest-numbered free lane that fits. A model runs as many workers of a role as it has lanes in that role. A role with no lanes takes no launches.</p>
+        {s.lanes
+          ? <>
+              <p><strong>Per model, all roles:</strong> {totals.length ? totals.join(' · ') : 'no lanes yet'}</p>
+              <div className="row"><button type="button" className="btn" onClick={() => { set((d) => ({ ...d, lanes: null })); say('Lanes removed from the draft. After saving, each model\'s Max at once caps it again.'); }}>Stop using lanes</button></div>
+            </>
+          : <>
+              <p className="muted">Lanes are not set: each model's Max at once caps it, across all roles.</p>
+              <div className="row">
+                <button type="button" className="btn primary" onClick={() => { set((d) => ({ ...d, lanes: proposeLanes(d) })); say('Proposed lanes loaded from today\'s caps. Check them, then Save to start using them.'); }}>Propose lanes from today's caps</button>
+                <button type="button" className="btn" onClick={() => set((d) => ({ ...d, lanes: emptyLanes() }))}>Start with empty lanes</button>
+              </div>
+            </>}
+      </section>
+      {s.lanes && ROLES.map((r) => {
+        const lanes = s.lanes![r];
+        const options = s.models.filter((m) => rolesOf(s, m).includes(r));
+        return (
+          <section className="card" key={r} aria-labelledby={`orca-lanes-${r}`}>
+            <div className="row spread">
+              <h3 id={`orca-lanes-${r}`}>{ROLE_NAMES[r]} lanes <span className="hint">({lanes.length})</span></h3>
+              <button type="button" className="btn small" disabled={!options.length} title={options.length ? undefined : `No model has the ${r} role`}
+                onClick={() => patch(r, (l) => [...l, { model: entryKey(options[0]!) }])}>Add lane</button>
+            </div>
+            {!lanes.length && <p className="muted">No {ROLE_NAMES[r].toLowerCase()} lanes: {r} launches are refused.</p>}
+            {lanes.length > 0 && (
+              <ol className="lanes">
+                {lanes.map((l, i) => (
+                  <li key={i}>
+                    <span className="no">Lane {i + 1}</span>
+                    <select value={l.model} aria-label={`${ROLE_NAMES[r]} lane ${i + 1}: model`} onChange={(e) => patch(r, (x) => x.map((y, j) => (j === i ? { model: e.target.value } : y)))}>
+                      {!options.some((m) => entryKey(m) === l.model) && <option value={l.model}>{label(l.model)}, no {r} role</option>}
+                      {options.map((m) => <option key={entryKey(m)} value={entryKey(m)}>{label(entryKey(m))}</option>)}
+                    </select>
+                    <span className="row" style={{ marginLeft: 'auto' }}>
+                      <button type="button" className="btn small" aria-label={`Move ${ROLE_NAMES[r]} lane ${i + 1} up`} disabled={i === 0} onClick={() => patch(r, (x) => { const a = [...x]; [a[i - 1], a[i]] = [a[i]!, a[i - 1]!]; return a; })}>↑</button>
+                      <button type="button" className="btn small" aria-label={`Move ${ROLE_NAMES[r]} lane ${i + 1} down`} disabled={i === lanes.length - 1} onClick={() => patch(r, (x) => { const a = [...x]; [a[i + 1], a[i]] = [a[i]!, a[i + 1]!]; return a; })}>↓</button>
+                      <button type="button" className="btn small" aria-label={`Remove ${ROLE_NAMES[r]} lane ${i + 1}`} onClick={() => patch(r, (x) => x.filter((_, j) => j !== i))}>Remove</button>
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </section>
+        );
+      })}
     </>
   );
 }
@@ -238,6 +330,7 @@ export function OrcaSettings({ context }: PluginPageProps) {
       {errors.length > 0 && <div className="banner error" role="alert"><strong>Fix these before saving</strong><ul style={{ margin: 0, paddingLeft: 18 }}>{errors.map((e, i) => <li key={i}>{e}</li>)}</ul></div>}
       {catalogQuery.data?.notes?.length ? <div className="banner info">{catalogQuery.data.notes.map((n, i) => <p key={i}>{n}</p>)}</div> : null}
       <LanesCard s={draft} catalog={catalogQuery.data ?? undefined} set={set} />
+      <RoleLanesCards s={draft} set={set} say={(text) => setStatus({ tone: 'info', text })} />
       <RulesCard s={draft} set={set} />
       <CleanupCard s={draft} set={set} />
     </section>

@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -137,7 +137,7 @@
     {
       "name": "orca_worker_launch",
       "displayName": "Launch an Orca worker",
-      "description": "Launch a Claude, Codex or OpenCode worker in a worktree for your task, register its watch and record it on the task. Enforces the data rule (sensitive work never goes to models marked never-sensitive), the model's roles and lane cap, and independence: a review, QA or security worker never shares the model or provider of the work it judges. Only the task's assignee. Then set your 4-hour backstop monitor and end the run.",
+      "description": "Launch a Claude, Codex or OpenCode worker in a worktree for your task, register its watch and record it on the task. Enforces the data rule (sensitive work never goes to models marked never-sensitive), the model's roles, a free lane (role lanes when set, else the model's lane cap), the provider's daily limit for the purpose, and independence: a review, QA or security worker never shares the model or provider of the work it judges. A refusal lists what has room. Only the task's assignee. Then set your 4-hour backstop monitor and end the run.",
       "parametersSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -281,6 +281,44 @@
           "task": {
             "type": "string",
             "description": "Task identifier or issue UUID to filter by."
+          }
+        }
+      }
+    },
+    {
+      "name": "orca_lanes",
+      "displayName": "List Orca lanes",
+      "description": "Read only. The lanes per role in order (lane number = preference), busy or free, and today's launches against each provider's daily limit (resets 00:00 UTC). Give purpose (and for review, QA or security the task and reviews) to see which free lanes fit that launch. Use the lowest-numbered free lane that fits.",
+      "parametersSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "implement",
+              "review",
+              "qa",
+              "security",
+              "plan"
+            ],
+            "description": "Only this role, and mark which lanes fit a launch for it."
+          },
+          "data": {
+            "type": "string",
+            "enum": [
+              "code",
+              "sensitive"
+            ],
+            "description": "Data class of the planned launch (default code)."
+          },
+          "task": {
+            "type": "string",
+            "description": "For review, QA or security: the task, so independence is applied."
+          },
+          "reviews": {
+            "type": "string",
+            "description": "As in orca_worker_launch: the worker or task being judged."
           }
         }
       }
@@ -435,6 +473,33 @@
                   "plan"
                 ]
               }
+            },
+            "dailyLimits": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Most workers the plugin may launch per UTC day for each role, across this provider's models. 0 or missing = no limit. Resets 00:00 UTC.",
+              "properties": {
+                "implement": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "review": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "qa": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "security": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "plan": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           }
         }
@@ -510,6 +575,94 @@
               "type": "array",
               "items": {
                 "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "lanes": {
+        "type": "object",
+        "additionalProperties": false,
+        "title": "Lanes per role",
+        "description": "Ordered lanes per role; one lane = one concurrent worker of that role; position = lane number = preference. Not set: each model's maxConcurrent caps it. Set: maxConcurrent is ignored and a role with no lanes takes no launches.",
+        "properties": {
+          "implement": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "description": "agent:model of a listed model, e.g. codex:codex-smart."
+                }
+              }
+            }
+          },
+          "review": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "description": "agent:model of a listed model, e.g. codex:codex-smart."
+                }
+              }
+            }
+          },
+          "qa": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "description": "agent:model of a listed model, e.g. codex:codex-smart."
+                }
+              }
+            }
+          },
+          "security": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "description": "agent:model of a listed model, e.g. codex:codex-smart."
+                }
+              }
+            }
+          },
+          "plan": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "description": "agent:model of a listed model, e.g. codex:codex-smart."
+                }
               }
             }
           }

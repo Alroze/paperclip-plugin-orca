@@ -1,5 +1,6 @@
 // Launch rules from settings: roles, the sensitive-data rule, lane caps and the independence principle. Pure.
 import { entriesFor, entryKey, matches, mkey, providerOf, rolesOf, type ModelEntry, type Role, type Settings } from './config.ts';
+import type { Room } from './capacity.ts';
 
 export type LaunchCheck = { ok: true; entry: ModelEntry } | { ok: false; error: string };
 export const PURPOSES: Role[] = ['implement', 'review', 'qa', 'security', 'plan'];
@@ -59,20 +60,47 @@ const isFallback = (s: Settings, agent: string, model: string): boolean => {
 };
 
 /** When the implementer's model is unknown, only the fallback reviewer may judge the work. */
-export function unknownImplementerCheck(s: Settings, agent: string, model: string, what: string):
+export function unknownImplementerCheck(s: Settings, agent: string, model: string, what: string, room?: Room):
   { ok: true; fallback: string } | { ok: false; error: string } {
   const f = fallbackReviewer(s);
   if (f && isFallback(s, agent, model)) return { ok: true, fallback: `the model of ${what} is unknown, so the fallback reviewer ${f.model} was used` };
-  return { ok: false, error: `Cannot check independence: the model of ${what} is unknown. ${f ? `Launch the fallback reviewer instead: agent ${f.agent}, model ${f.model}.` : 'No fallback reviewer is set in the Orca settings.'}` };
+  const busy = f ? room?.unavailable(f) : null;
+  const next = !f ? 'No fallback reviewer is set in the Orca settings.'
+    : busy ? `Only the fallback reviewer ${f.model} may judge it, and it cannot take it now (${busy}); the work waits.`
+    : `Launch the fallback reviewer instead: agent ${f.agent}, model ${f.model}.`;
+  return { ok: false, error: `Cannot check independence: the model of ${what} is unknown. ${next}` };
 }
 
-export function independenceCheck(s: Settings, purpose: Role, agent: string, model: string, implementers: Implementer[], taskLabel: string):
+/** Who may judge the work (for allowedFor): nobody to judge, the known implementers, or an unknown implementer. */
+export type Judged = { kind: 'none' } | { kind: 'implementers'; implementers: Implementer[] } | { kind: 'unknown' };
+
+/**
+ * Every model allowed to take this purpose for this task, ignoring room: the role, the data rule and independence
+ * (including the fallback reviewer when only it may judge). Preference order: review rule order for reviews, settings order otherwise.
+ */
+export function allowedFor(s: Settings, purpose: Role, data: string, judged: Judged): ModelEntry[] {
+  const base = (m: ModelEntry) => rolesOf(s, m).includes(purpose) && (data !== 'sensitive' || !entriesFor(s, m.agent, m.model).some((e) => e.sensitive === 'never'));
+  const f = fallbackReviewer(s);
+  if (judged.kind === 'none') return s.models.filter(base);
+  if (judged.kind === 'unknown') return f && base(f) ? [f] : [];
+  const impls = judged.implementers;
+  if (!impls.length) return s.models.filter(base);
+  const eligible = eligibleReviewers(s, purpose, impls).filter(base);
+  if (eligible.length) return eligible;
+  const banned = new Set(impls.map((i) => i.provider));
+  const anyIndependent = s.models.some((m) => rolesOf(s, m).includes(purpose) && !banned.has(m.provider));
+  const sameModel = f && impls.some((i) => i.agent === f.agent && matches(f.model, i.model));
+  return !anyIndependent && f && !sameModel && base(f) ? [f] : [];
+}
+
+/** room (from the launch path): the allowed list names only models (or free lanes) with room now, and a busy fallback reviewer means the work waits. */
+export function independenceCheck(s: Settings, purpose: Role, agent: string, model: string, implementers: Implementer[], taskLabel: string, room?: Room):
   { ok: true; fallback?: string } | { ok: false; error: string } {
   if (!implementers.length) return { ok: true };
   const entry = entriesFor(s, agent, model)[0];
   const clash = implementers.find((i) => mkey(i.agent, i.model) === mkey(agent, model) || (entry && i.provider === entry.provider));
   const eligible = eligibleReviewers(s, purpose, implementers);
-  const list = eligible.map((m) => `${m.model} (${m.agent})`).join(', ');
+  const list = room ? room.render(eligible) : eligible.map((m) => `${m.model} (${m.agent})`).join(', ');
   const allowedNow = !clash && eligible.some((m) => matches(m.model, model) && m.agent === agent);
   if (allowedNow) return { ok: true };
   // No listed model is independent of every implementer: the fallback reviewer may judge it, unless it wrote part of the work itself.
@@ -86,7 +114,9 @@ export function independenceCheck(s: Settings, purpose: Role, agent: string, mod
       return { ok: true, fallback: `no listed ${purpose} model is independent of ${implementers.map((i) => describe(s, i)).join(', ')}, so the fallback reviewer ${f.model} was used` };
     }
     if (!sameModel) {
-      return { ok: false, error: `Refused: no listed ${purpose} model is independent of ${implementers.map((i) => describe(s, i)).join(', ')}, which implemented ${taskLabel}. Launch the fallback reviewer instead: agent ${f.agent}, model ${f.model}.` };
+      const busy = room?.unavailable(f);
+      const next = busy ? `Only the fallback reviewer ${f.model} may judge it, and it cannot take it now (${busy}); the work waits.` : `Launch the fallback reviewer instead: agent ${f.agent}, model ${f.model}.`;
+      return { ok: false, error: `Refused: no listed ${purpose} model is independent of ${implementers.map((i) => describe(s, i)).join(', ')}, which implemented ${taskLabel}. ${next}` };
     }
   }
   const what = purpose === 'review' ? 'review' : purpose === 'qa' ? 'QA' : 'security-review';
@@ -94,7 +124,7 @@ export function independenceCheck(s: Settings, purpose: Role, agent: string, mod
   const why = clash
     ? `${model} shares ${clash.model === model ? 'its model' : 'its provider'} with ${describe(s, clash)}, which implemented ${taskLabel}; a reviewer never shares the model or provider of the work.`
     : `${model} is not an allowed ${purpose} reviewer for work by ${impls}.`;
-  return { ok: false, error: `Refused: ${why} Allowed ${purpose} models for ${taskLabel} (preferred first): ${list || 'none, add a model with the ' + purpose + ' role from a different provider'}.` };
+  return { ok: false, error: `Refused: ${why} Allowed ${purpose} models for ${taskLabel} (preferred first): ${list || (room && eligible.length ? 'none has room now; the work waits until a lane frees or the daily limits reset at 00:00 UTC' : 'none, add a model with the ' + purpose + ' role from a different provider')}.` };
 }
 
 export const NO_SENSITIVE_LINE = "Don't open statement files, fixtures or personal data. If the task needs them, stop and report to me.";

@@ -9,7 +9,15 @@ export interface Provider {
   name: string;
   /** Roles every model of this provider has, unless the model overrides them. */
   roles: Role[];
+  /** Most workers the plugin may launch per UTC day for each role, across this provider's models. Missing or 0: no limit. */
+  dailyLimits?: Partial<Record<Role, number>>;
 }
+/** One concurrent worker slot of a role. Position in the role's list (1-based) is the lane number and the preference order. */
+export interface Lane {
+  /** `agent:model` of a models[] entry. */
+  model: string;
+}
+export type RoleLanes = Record<Role, Lane[]>;
 export interface ModelEntry {
   /** Orca agent kind that launches it. */
   agent: string;
@@ -40,6 +48,9 @@ export interface Settings {
   providers: Provider[];
   models: ModelEntry[];
   reviewRules: ReviewRule[];
+  /** Lanes per role. null (not set): each model's maxConcurrent caps it, as before 0.6.0. Set: maxConcurrent is ignored,
+   *  a launch needs a free lane of its purpose with that model, and a role with no lanes takes no launches. */
+  lanes: RoleLanes | null;
   /** `agent:model` allowed to review, QA or security-check when no listed model is independent of every implementer,
    *  or when the implementer's model is unknown. Never used for its own exact model. Empty: no fallback. */
   fallbackReviewer: string;
@@ -65,6 +76,7 @@ export const mkey = (agent: string, model: string): string => `${agent}:${model}
 export const matches = (pattern: string, model: string): boolean =>
   pattern.endsWith('*') ? model.startsWith(pattern.slice(0, -1)) : pattern === model;
 
+export const ROLE_NAMES: Record<Role, string> = { implement: 'Development', review: 'Review', qa: 'QA', security: 'Security', plan: 'Plan' };
 export const PROVIDER_NAMES: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', nvidia: 'NVIDIA', zhipu: 'Zhipu GLM', local: 'Local Qwen' };
 
 /** The vendor behind a model, from its name (and the agent kind as a last resort). */
@@ -116,6 +128,7 @@ export const DEFAULTS: Settings = {
     { implementer: 'anthropic', reviewers: [CODEX] },
     { implementer: 'any', reviewers: [SONNET, CODEX] },
   ],
+  lanes: null,
   fallbackReviewer: SONNET,
   autoCloseSessions: true,
   closeAfterHours: 2,
@@ -140,13 +153,37 @@ const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === '
 const roles = (v: unknown): Role[] | undefined => (Array.isArray(v) ? ROLES.filter((r) => v.includes(r)) : undefined);
 const strs = (v: unknown): string[] | null => (Array.isArray(v) && v.every((x) => typeof x === 'string' && x.trim()) ? v.map((x: string) => x.trim()) : null);
 
+/** Daily limits: whole numbers from 1 up per role; 0, missing or invalid means no limit and is dropped. */
+export function parseDailyLimits(v: unknown): Partial<Record<Role, number>> | undefined {
+  const o = obj(v);
+  if (!o) return undefined;
+  const out: Partial<Record<Role, number>> = {};
+  for (const r of ROLES) { const n = o[r]; if (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 100_000) out[r] = n; }
+  return Object.keys(out).length ? out : undefined;
+}
 function parseProviders(v: unknown): Provider[] | null {
   if (!Array.isArray(v)) return null;
   const out: Provider[] = [];
   for (const p of v) {
     const o = obj(p);
     if (!o || typeof o.id !== 'string' || !o.id.trim()) return null;
-    out.push({ id: o.id.trim(), name: text(o.name, PROVIDER_NAMES[o.id.trim()] ?? o.id.trim()), roles: roles(o.roles) ?? [] });
+    const limits = parseDailyLimits(o.dailyLimits);
+    out.push({ id: o.id.trim(), name: text(o.name, PROVIDER_NAMES[o.id.trim()] ?? o.id.trim()), roles: roles(o.roles) ?? [], ...(limits ? { dailyLimits: limits } : {}) });
+  }
+  return out;
+}
+/** Lanes per role. Not an object: null (lanes not set). A role that is missing or not a list has no lanes. Bad lanes are dropped. */
+export function parseLanes(v: unknown): RoleLanes | null {
+  const o = obj(v);
+  if (!o) return null;
+  const out = Object.fromEntries(ROLES.map((r) => [r, [] as Lane[]])) as RoleLanes;
+  for (const r of ROLES) {
+    const list = o[r];
+    if (!Array.isArray(list)) continue;
+    for (const x of list) {
+      const l = obj(x);
+      if (l && typeof l.model === 'string' && l.model.includes(':') && l.model.trim()) out[r].push({ model: l.model.trim() });
+    }
   }
   return out;
 }
@@ -206,6 +243,7 @@ export function parseSettings(raw: unknown): Settings {
     providers: parseProviders(r.providers) ?? legacy?.providers ?? DEFAULTS.providers,
     models: parseModels(r.models) ?? legacy?.models ?? DEFAULTS.models,
     reviewRules: parseReviewRules(r.reviewRules) ?? DEFAULTS.reviewRules,
+    lanes: parseLanes(r.lanes),
     fallbackReviewer: typeof r.fallbackReviewer === 'string' ? r.fallbackReviewer.trim() : DEFAULTS.fallbackReviewer,
     autoCloseSessions: bool(r.autoCloseSessions, DEFAULTS.autoCloseSessions),
     closeAfterHours: int(r.closeAfterHours, DEFAULTS.closeAfterHours, 1, 720),
@@ -232,6 +270,36 @@ export function entriesFor(s: Settings, agent: string, model: string): ModelEntr
 }
 export function rolesOf(s: Settings, e: ModelEntry): Role[] { return e.roles ?? providerOf(s, e.provider)?.roles ?? []; }
 export const entryKey = (e: ModelEntry): string => mkey(e.agent, e.model);
+/** The daily launch limit of a provider for a role; 0 = no limit. */
+export const dailyLimitOf = (s: Settings, provider: string, role: Role): number => providerOf(s, provider)?.dailyLimits?.[role] ?? 0;
+/** How many lanes a model has across every role (lanes set), or its maxConcurrent (lanes not set); null = no cap. */
+export function capacityOf(s: Settings, key: string): number | null {
+  if (s.lanes) return ROLES.reduce((n, r) => n + s.lanes![r].filter((l) => l.model === key).length, 0);
+  return s.models.find((m) => entryKey(m) === key)?.maxConcurrent ?? null;
+}
+
+// ---- lane proposal ------------------------------------------------------------------------------------------------
+
+/** The first lanes the settings page proposes (the caps in use when lanes arrived in 0.6.0). The person saves it; nothing applies it. */
+export const LANE_PROPOSAL: Record<Role, [string, number][]> = {
+  implement: [['codex:codex-smart', 3], ['opencode:omniroute/nvidia-free', 5], ['opencode:omniroute/at-developer-light', 2], ['claude:claude-haiku-5-5', 2], ['opencode:omniroute/at-developer', 2]],
+  review: [['codex:codex-smart', 2], ['claude:claude-sonnet-5-6', 1]],
+  qa: [['claude:claude-sonnet-5-6', 1]],
+  security: [['claude:claude-sonnet-5-6', 1]],
+  plan: [['claude:claude-sonnet-5-6', 1]],
+};
+/** LANE_PROPOSAL, keeping only models that are listed and have the role in these settings. */
+export function proposeLanes(s: Settings): RoleLanes {
+  const out = Object.fromEntries(ROLES.map((r) => [r, [] as Lane[]])) as RoleLanes;
+  for (const r of ROLES) {
+    for (const [key, n] of LANE_PROPOSAL[r]) {
+      const e = s.models.find((m) => entryKey(m) === key);
+      if (!e || !rolesOf(s, e).includes(r)) continue;
+      for (let i = 0; i < n; i++) out[r].push({ model: key });
+    }
+  }
+  return out;
+}
 
 // ---- validation (used by the settings page and the worker) -------------------------------------------------------
 
@@ -259,6 +327,15 @@ export function validateSettings(s: Settings): string[] {
       if (rv === rule.implementer) errors.push(`Review rule for ${label}: ${e.model} cannot review its own work.`);
       else if (implProvider && e.provider === implProvider) errors.push(`Review rule for ${label}: ${e.model} has the same provider (${providerOf(s, e.provider)?.name ?? e.provider}), so it cannot review that work.`);
       if (!rolesOf(s, e).includes('review')) errors.push(`Review rule for ${label}: ${e.model} does not have the review role.`);
+    }
+  }
+  if (s.lanes) {
+    for (const r of ROLES) {
+      s.lanes[r].forEach((l, i) => {
+        const e = byKey.get(l.model);
+        if (!e) errors.push(`${ROLE_NAMES[r]} lane ${i + 1}: "${l.model}" is not a listed model.`);
+        else if (!rolesOf(s, e).includes(r)) errors.push(`${ROLE_NAMES[r]} lane ${i + 1}: ${e.model} does not have the ${r} role.`);
+      });
     }
   }
   if (s.fallbackReviewer) {

@@ -34,5 +34,7 @@ export async function saveSettings(companyId: string, s: Settings): Promise<void
     autoCloseUntrackedSessions: s.autoCloseUntrackedSessions, untrackedCloseAfterHours: s.untrackedCloseAfterHours, untrackedCloseBatch: s.untrackedCloseBatch,
     workspaceRoots: s.workspaceRoots, keepSessionPatterns: s.keepSessionPatterns,
   });
+  // No lanes key means "not set": each model's maxConcurrent caps it.
+  if (s.lanes) next.lanes = s.lanes; else delete next.lanes;
   await call('POST', `/plugins/${PLUGIN_KEY}/config`, { companyId, configJson: next });
 }

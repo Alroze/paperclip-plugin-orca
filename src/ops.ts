@@ -2,8 +2,9 @@
 // Claim-before-act everywhere a second tick or tool call could repeat a destructive step.
 import type { OrcaCli, TerminalRow } from './cli.ts';
 import type { Settings } from './config.ts';
-import { ROLES, entriesFor, guessProvider, providerOf, type Role, type Settings as Cfg } from './config.ts';
-import { checkLaunch, independenceCheck, needsNoSensitiveLine, NO_SENSITIVE_LINE, ruleKey, unknownImplementerCheck, type Implementer } from './policy.ts';
+import { ROLES, entriesFor, guessProvider, providerOf, rolesOf, type Role, type Settings as Cfg } from './config.ts';
+import { allowedFor, checkLaunch, independenceCheck, needsNoSensitiveLine, NO_SENSITIVE_LINE, PURPOSES, ruleKey, unknownImplementerCheck, type Implementer, type Judged } from './policy.ts';
+import { RESET_TEXT, dailyFull, dailyText, dailyUse, freeLane, inLane, isImpl, isRunning, launchesToday, makeRoom, occupancy, roleWord, utcDayStart } from './capacity.ts';
 import { worktreePath, type OrcaAgent } from './orca.ts';
 import type { OrcaService, RunCtx, ToolOut, IssueInfo } from './service.ts';
 import type { WorkerRow, WorktreeRow } from './store.ts';
@@ -16,28 +17,8 @@ const STALE_CLAIM_MS = 10 * 60_000;
 const RECHECK_MS = 10 * 60_000;
 const MAX_REMOVALS_PER_TICK = 3;
 const READ_LIMIT = 6000;
-/** An unreported launched worker counts as running for this long after its launch. */
-export const STARTING_GRACE_MS = 10 * 60_000;
-
-/**
- * Whether a worker counts as running now: the lane cap check and the lanes page both use this.
- * Running = its Orca session is `working`, or it has no session yet and was launched within STARTING_GRACE_MS.
- */
-export function isRunning(w: Pick<WorkerRow, 'sessionId' | 'launchedAt'>, agents: OrcaAgent[], now: number): boolean {
-  const a = w.sessionId ? agents.find((x) => x.orcaSessionId === w.sessionId) : undefined;
-  if (a) return a.state === 'working';
-  if (w.sessionId) return false;
-  return now - w.launchedAt < STARTING_GRACE_MS;
-}
-
-/** The role a worker does. Workers without a purpose (launched before 0.3.0) implement if the plugin launched them; watched ones have none. */
-export function workerRole(w: Pick<WorkerRow, 'purpose' | 'source'>): Role | null {
-  if (w.purpose === null) return w.source === 'launched' ? 'implement' : null;
-  return (ROLES as readonly string[]).includes(w.purpose) ? w.purpose as Role : null;
-}
-export const isImpl = (w: Pick<WorkerRow, 'purpose' | 'source'>): boolean => workerRole(w) === 'implement';
-/** Workers that count against a model's lane cap: the ones the plugin launched under that model entry (ruleKey). */
-export const inLane = (w: Pick<WorkerRow, 'source' | 'rule'>, laneKey: string): boolean => w.source === 'launched' && w.rule === laneKey;
+// Moved to capacity.ts in 0.6.0; re-exported for existing importers.
+export { STARTING_GRACE_MS, inLane, isImpl, isRunning, workerRole } from './capacity.ts';
 
 const fail = (error: string): ToolOut => ({ error });
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
@@ -146,20 +127,30 @@ export class Ops {
     const tree = trees.find((x) => x.path === wt) ?? (() => { const m = trees.filter((x) => x.displayName === wt); return m.length === 1 ? m[0] : undefined; })();
     if (!tree) return fail(`Worktree "${wt}" is not an Orca worktree. Create one with orca_worktree_create, or pass the exact path.`);
 
+    // Room: lanes (role lanes or maxConcurrent) and today's launches per provider and role. Launches are serialised, so this holds until the insert.
+    const role = purpose as Role;
+    const open = await this.d.store.listWorkers(run.companyId, { open: true });
+    const now = this.d.now();
+    const counts = launchesToday(s, await this.d.store.listWorkers(run.companyId, { launchedSince: utcDayStart(now) }), now);
+    const occ = occupancy(s, open, agents, now);
+    const room = makeRoom(s, role, open, agents, now, counts, occ);
+
     // Independence: a reviewer never shares the model or provider of the work it reviews.
     let reviewed: WorkerRow | null = null;
     let independence = '';
+    let judged: Judged = { kind: 'none' };
     // Plan workers (planning, architecture, investigation) write no change, so they judge nothing and are not judged.
     if (purpose !== 'implement' && purpose !== 'plan') {
       const found = await this.implementers(s, run.companyId, purpose as Role, str(p.reviews), t.issue, tree.path);
       if ('error' in found) return fail(found.error);
       reviewed = found.reviewed;
+      judged = found.unknownModel ? { kind: 'unknown' } : { kind: 'implementers', implementers: found.implementers };
       if (found.unknownModel) {
-        const verdict = unknownImplementerCheck(s, agent, model, found.unknownModel);
+        const verdict = unknownImplementerCheck(s, agent, model, found.unknownModel, room);
         if (!verdict.ok) return fail(verdict.error);
         independence = verdict.fallback;
       } else {
-        const verdict = independenceCheck(s, purpose as Role, agent, model, found.implementers, found.label);
+        const verdict = independenceCheck(s, role, agent, model, found.implementers, found.label, room);
         if (!verdict.ok) return fail(verdict.error);
         independence = verdict.fallback
           ?? (found.implementers.length
@@ -168,12 +159,26 @@ export class Ops {
       }
     }
 
-    const open = await this.d.store.listWorkers(run.companyId, { open: true });
-    const now = this.d.now();
     const rule = check.entry;
-    if (rule.maxConcurrent) {
+    // What else could take it now, for the refusals below: allowed for this task (role, data rule, independence) and with room.
+    const others = () => {
+      const list = room.render(allowedFor(s, role, data, judged));
+      return list
+        ? ` ${occ ? `Free ${roleWord(role)} lanes that fit this task, lowest first` : `Models that fit this task with room now`}: ${list}.`
+        : ` Nothing that fits this task has room now; the work waits until a lane frees or the daily limits reset at 00:00 UTC.`;
+    };
+    const use = dailyUse(s, counts, rule.provider, role);
+    if (dailyFull(use)) return fail(`Refused: ${dailyText(s, use)}.${others()}`);
+    let lane: number | null = null;
+    if (occ) {
+      const slots = occ[role].slots, mine = slots.filter((x) => x.model === ruleKey(rule));
+      if (!slots.length) return fail(`Refused: no ${roleWord(role)} lanes are set in the Orca settings.`);
+      if (!mine.length) return fail(`Refused: ${rule.model} has no ${roleWord(role)} lane in the Orca settings.${others()}`);
+      lane = freeLane(occ, role, ruleKey(rule));
+      if (lane === null) return fail(`No free ${roleWord(role)} lane for ${rule.model}: its ${roleWord(role)} lane${mine.length > 1 ? 's' : ''} (${mine.map((x) => x.n).join(', ')}) ${mine.length > 1 ? 'are' : 'is'} busy.${others()}`);
+    } else if (rule.maxConcurrent) {
       const running = open.filter((w) => inLane(w, ruleKey(rule)) && isRunning(w, agents, now)).length;
-      if (running >= rule.maxConcurrent) return fail(`Lane full: ${running} of ${rule.maxConcurrent} ${rule.model} workers are running company-wide. Wait for one to finish; check orca_workers_list.`);
+      if (running >= rule.maxConcurrent) return fail(`Lane full: ${running} of ${rule.maxConcurrent} ${rule.model} workers are running company-wide. Wait for one to finish; check orca_workers_list.${others()}`);
     }
     const busy = agents.find((a) => worktreePath(a) === tree.path && a.state === 'working');
     if (busy) return fail(`A worker (${busy.orcaSessionId}) is still working in ${tree.path}. Wait for it, or use another worktree.`);
@@ -182,7 +187,7 @@ export class Ops {
     const full = needsNoSensitiveLine(s, agent, model) ? `${brief}\n\n${NO_SENSITIVE_LINE}` : brief;
     const w = blankWorker({ id: this.d.uuid(), companyId: run.companyId, issueId: t.issue.id, issueIdentifier: t.issue.identifier, agentId: run.agentId, runId: run.runId || null, source: 'launched',
       agentKind: agent, model, rule: ruleKey(rule), dataClass: data, worktree: tree.path, repo: repoName, launchedAt: now,
-      purpose, provider: rule.provider, reviewsWorkerId: reviewed?.id ?? null });
+      purpose, provider: rule.provider, reviewsWorkerId: reviewed?.id ?? null, lane });
     await this.d.store.insertWorker(w);
     let launched;
     try { launched = await cli.launch({ agent, model, worktree: tree.path, prompt: full }); }
@@ -208,6 +213,7 @@ export class Ops {
     await this.comment({ issueId: t.issue.id, companyId: run.companyId, issueIdentifier: t.issue.identifier, agentId: run.agentId }, [
       `**Orca worker launched** (automated Orca bridge, ${utc(now)} UTC)`,
       `- Worker: \`${agent}\` model \`${model}\` (${providerOf(s, rule.provider)?.name ?? rule.provider}), purpose **${purpose}**${reviewed ? ` reviewing worker \`${reviewed.sessionId ?? reviewed.id}\` (${reviewed.model ?? '?'})` : ''}, ${data === 'sensitive' ? 'sensitive data lane' : 'code lane'}, terminal \`${launched.handle ?? '?'}\`${session ? `, session \`${session}\`` : ''}`,
+      lane !== null ? `- Lane: ${roleWord(role)} lane ${lane}, ${rule.model}` : null,
       `- Worktree: \`${tree.path}\``,
       purpose !== 'implement' && purpose !== 'plan' ? `- Independence: ${independence}` : null,
       `- To verify: ${verify}`,
@@ -215,8 +221,8 @@ export class Ops {
     ].filter(Boolean).join('\n'));
     this.d.log.info('worker launched', { task: t.issue.identifier, agent, model, worktree: tree.path, handle: launched.handle, session });
     return {
-      content: `Launched ${agent} ${model} in ${tree.path}${session ? `, session ${session}` : ' (its session id appears in orca_workers_list once the worker has started)'}. Watch ${reg.id} registered. Set your 4-hour backstop monitor now and end this run.`,
-      data: { workerId: w.id, purpose, provider: rule.provider, sessionId: session, terminalHandle: launched.handle, watchId: reg.id, worktree: tree.path },
+      content: `Launched ${agent} ${model}${lane !== null ? ` in ${roleWord(role)} lane ${lane}` : ''} in ${tree.path}${session ? `, session ${session}` : ' (its session id appears in orca_workers_list once the worker has started)'}. Watch ${reg.id} registered. Set your 4-hour backstop monitor now and end this run.`,
+      data: { workerId: w.id, purpose, provider: rule.provider, lane, sessionId: session, terminalHandle: launched.handle, watchId: reg.id, worktree: tree.path },
     };
   }
 
@@ -386,6 +392,81 @@ export class Ops {
       trees.length ? `Worktrees:\n${trees.map((x) => `${x.issueIdentifier}  ${x.path}${x.createdByPlugin ? '  (created here)' : ''}`).join('\n')}` : '',
     ].filter(Boolean).join('\n');
     return { content, data: { workers: rows, worktrees: trees.map((x) => ({ task: x.issueIdentifier, path: x.path, createdByPlugin: x.createdByPlugin })) } };
+  }
+
+  /**
+   * orca_lanes: the lanes per role in order (busy or free) and today's launches against the daily limits, read only.
+   * With purpose (and optionally task, reviews, data) it marks which free lanes or models fit that launch: role, data rule,
+   * independence and daily limits, the same checks orca_worker_launch makes.
+   */
+  async lanes(params: unknown, run: RunCtx): Promise<ToolOut> {
+    const p = (params ?? {}) as Record<string, unknown>;
+    const purpose = str(p.purpose), data = str(p.data) || 'code', taskRef = str(p.task), reviews = str(p.reviews);
+    if (purpose && !PURPOSES.includes(purpose as Role)) return fail(`purpose must be one of ${PURPOSES.join(', ')}.`);
+    if (data !== 'code' && data !== 'sensitive') return fail('data must be "code" or "sensitive".');
+    const s = await this.d.settings(run.companyId);
+    let agents: OrcaAgent[];
+    try { agents = await this.d.cli(s).list(); } catch (e) { return fail(`The Orca CLI failed, so lane use is unknown: ${err(e)}`); }
+    const now = this.d.now();
+    const open = await this.d.store.listWorkers(run.companyId, { open: true });
+    const counts = launchesToday(s, await this.d.store.listWorkers(run.companyId, { launchedSince: utcDayStart(now) }), now);
+    const occ = occupancy(s, open, agents, now);
+    let fitting: Set<string> | null = null;
+    if (purpose) {
+      let judged: Judged = { kind: 'none' };
+      if (taskRef && purpose !== 'implement' && purpose !== 'plan') {
+        const issue = await this.svc.issue(taskRef, run.companyId);
+        if (!issue) return fail(`Task ${taskRef} was not found, or it is not visible to you.`);
+        const found = await this.implementers(s, run.companyId, purpose as Role, reviews, issue, '');
+        if ('error' in found) return fail(found.error);
+        judged = found.unknownModel ? { kind: 'unknown' } : { kind: 'implementers', implementers: found.implementers };
+      }
+      fitting = new Set(allowedFor(s, purpose as Role, data, judged).map(ruleKey));
+    }
+    const provName = (id: string) => providerOf(s, id)?.name ?? id;
+    const roles = (purpose ? [purpose as Role] : [...ROLES]).map((role) => {
+      const room = makeRoom(s, role, open, agents, now, counts, occ);
+      const daily = s.providers.map((pr) => dailyUse(s, counts, pr.id, role)).filter((u) => u.limit > 0)
+        .map((u) => ({ provider: u.provider, providerName: provName(u.provider), used: u.used, limit: u.limit, full: dailyFull(u) }));
+      const entries = new Map(s.models.map((m) => [ruleKey(m), m]));
+      const fits = (key: string) => {
+        const m = entries.get(key);
+        if (!m || !fitting) return undefined;
+        if (!fitting.has(key)) return { fits: false, why: 'not allowed for this launch (role, data rule or independence)' };
+        const why = room.unavailable(m);
+        return why ? { fits: false, why } : { fits: true };
+      };
+      if (occ) {
+        const lanes = occ[role].slots.map((x) => {
+          const m = entries.get(x.model);
+          const f = x.worker ? (fitting ? { fits: false, why: 'busy' } : undefined) : fits(x.model);
+          return { lane: x.n, model: m?.model ?? x.model, agent: m?.agent ?? x.model.split(':')[0], provider: m?.provider ?? null, providerName: m ? provName(m.provider) : null,
+            busy: x.worker ? { task: x.worker.issueIdentifier, workerId: x.worker.id } : null, ...(f ?? {}) };
+        });
+        return { role, lanes, daily, overflow: occ[role].overflow.length };
+      }
+      const models = s.models.filter((m) => rolesOf(s, m).includes(role)).map((m) => {
+        const running = open.filter((w) => inLane(w, ruleKey(m)) && isRunning(w, agents, now)).length;
+        return { model: m.model, agent: m.agent, provider: m.provider, providerName: provName(m.provider), running, maxConcurrent: m.maxConcurrent ?? null, ...(fits(ruleKey(m)) ?? {}) };
+      });
+      return { role, models, daily };
+    });
+    const lines: string[] = [occ
+      ? 'Role lanes, in order. Use the lowest-numbered free lane that fits.'
+      : 'Role lanes are not set: each model is capped by its "max at once" (company-wide, all roles together).'];
+    for (const r of roles) {
+      lines.push(`${roleWord(r.role)}:`);
+      if (r.lanes) {
+        if (!r.lanes.length) lines.push('  no lanes are set; launches for this role are refused');
+        for (const l of r.lanes) lines.push(`  lane ${l.lane}  ${l.model} (${l.agent}${l.providerName ? `, ${l.providerName}` : ''})  ${l.busy ? `busy: ${l.busy.task}` : 'free'}${'fits' in l ? (l.fits ? '  fits' : `  does not fit: ${l.why}`) : ''}`);
+        if (r.overflow) lines.push(`  ${r.overflow} running worker(s) without a lane (lanes changed since they started)`);
+      } else {
+        for (const m of r.models) lines.push(`  ${m.model} (${m.agent}, ${m.providerName})  ${m.running} running${m.maxConcurrent ? ` of ${m.maxConcurrent}` : ', no cap'}${'fits' in m ? (m.fits ? '  fits' : `  does not fit: ${m.why}`) : ''}`);
+      }
+      for (const d of r.daily) lines.push(`  daily limit ${d.providerName}: ${d.used} of ${d.limit} today${d.full ? ' (used up)' : ''}`);
+    }
+    lines.push(`Daily limits ${RESET_TEXT}.`);
+    return { content: lines.join('\n'), data: { lanesSet: !!occ, resets: '00:00 UTC', roles } };
   }
 
   async worktreeRemove(params: unknown, run: RunCtx): Promise<ToolOut> {
@@ -575,6 +656,6 @@ export interface SweepReport {
 const brief = (a: OrcaAgent) => ({ session: a.orcaSessionId, title: a.title ?? null, worktree: worktreePath(a) });
 
 export function blankWorker(o: Partial<WorkerRow> & Pick<WorkerRow, 'id' | 'companyId' | 'issueId' | 'issueIdentifier' | 'agentId' | 'source' | 'launchedAt'>): WorkerRow {
-  return { runId: null, agentKind: null, model: null, rule: null, dataClass: null, purpose: null, provider: null, reviewsWorkerId: null, worktree: null, repo: null, terminalHandle: null, sessionId: null, watchId: null,
+  return { runId: null, agentKind: null, model: null, rule: null, dataClass: null, purpose: null, provider: null, reviewsWorkerId: null, lane: null, worktree: null, repo: null, terminalHandle: null, sessionId: null, watchId: null,
     collectedAt: null, firedAt: null, missCount: 0, closingAt: null, closedAt: null, closeReason: null, ...o };
 }

@@ -34,11 +34,12 @@ All company-scoped; the caller must be the task's current assignee unless noted.
 | Tool | Parameters | What it does |
 | --- | --- | --- |
 | `orca_worktree_create` | `task`, `repo`, `name`, `base?` | `worktree create --repo name:<repo> --name <name> --no-parent [--base-branch]`; records the worktree for the task; reuses an open one of the same name. |
-| `orca_worker_launch` | `task`, `worktree`, `agent`, `model`, `brief`, `data` (`code`/`sensitive`), `verify`, `purpose?`, `reviews?` | Checks the data rule, model allowlist and lane cap, then `agent launch --surface terminal --environment local --worktree path:<p>`, registers a worktree watch, and posts one "Orca worker launched" comment on the task. Returns the terminal handle, watch id and the session id once the worker has reported (usually within seconds). |
+| `orca_worker_launch` | `task`, `worktree`, `agent`, `model`, `brief`, `data` (`code`/`sensitive`), `verify`, `purpose?`, `reviews?` | Checks the data rule, model allowlist, a free lane (role lanes when set, else the lane cap) and the provider's daily limit for the purpose, then `agent launch --surface terminal --environment local --worktree path:<p>`, registers a worktree watch, and posts one "Orca worker launched" comment on the task. Returns the terminal handle, watch id and the session id once the worker has reported (usually within seconds). |
 | `orca_worker_read` | `session` | Latest result (`agent read`, falling back to `agent show` for OpenCode), bounded to 6000 characters; marks the worker collected. Any agent in the company, for sessions the plugin launched or watched. |
 | `orca_worker_send` | `session`, `message`, `verify` | Follow-up work for a finished worker (`orchestration send --type dispatch` to its terminal handle; `agent send` for chats), re-registers its watch. Refused while it is working. |
 | `orca_worker_close` | `session` | `terminal close --terminal <handle> --tab`. Refused while it is working. The worktree stays. |
 | `orca_workers_list` | `task?` | Open workers and tracked worktrees with their Orca state. Any agent in the company. |
+| `orca_lanes` | `purpose?`, `data?`, `task?`, `reviews?` | Read only (0.6.0). Lanes per role in order, busy or free, and today's launches against each provider's daily limits. With `purpose` (and `task`/`reviews` for review, QA, security) it marks which free lanes fit, using the launch checks. Any agent in the company. |
 | `orca_worktree_remove` | `worktree` | `worktree rm` (no force, keeps the branch) when the safety checks below pass. |
 
 `orca_watch_add` also tracks the worker it watches, so cleanup covers watched sessions as well as launched ones.
@@ -57,9 +58,15 @@ Each model has an Orca **agent kind** (`claude`, `codex`, `opencode`: how it is 
 - `plan` is for planning, architecture and investigation workers that write no change. Default holders: Opus, Sonnet, codex-smart. Plan workers are not implementers, so they never count in independence checks and are not themselves checked.
 - Workers launched before 0.3.0 (no purpose) count as implementers.
 
+### Role lanes and daily limits (0.6.0)
+
+- **Role lanes** (setting `lanes`): each role (Development, Review, QA, Security, Plan) has its own ordered list of lanes; a lane is one worker at a time of that role and names one model (`agent:model`). The lane number is the preference order. A launch with purpose P needs a free lane of P with that model; it takes the lowest free one, and the lane is recorded on the worker and in the launch comment ("development lane 2, omniroute/nvidia-free"). A worker keeps its lane while it runs (same running rule as the lane cap). A role with no lanes takes no launches. While `lanes` is not set, `maxConcurrent` caps each model as before; once set, `maxConcurrent` is ignored.
+- **Daily limits** (`providers[].dailyLimits`, per role): most workers the plugin may launch per UTC day for that provider and role. 0 or missing = no limit. Failed launches do not count. Resets at 00:00 UTC.
+- Refusals for a busy lane or a used-up daily limit list what else has room and fits the task (role, data rule, independence, lanes, daily limits): free lanes lowest first, or models with room when lanes are not set. When only the fallback reviewer may judge the work and it has no room, the work waits; limits are never bypassed.
+
 ### Settings page
 
-Company settings, "Orca bridge" (`/company/settings/orca`). Top to bottom: a save bar (Discard, Reset to defaults, Save; Save is disabled while there are errors, listed in a red box); **Providers, models and roles**, a matrix with a row per provider (name, default role checkboxes, Add model) and its models nested below (model dropdown filled from the catalog or "Other (type it)", launcher dropdown, provider dropdown, role checkboxes greyed when inherited, max at once, sensitive data Allowed/Never, move up/down, remove); **Who reviews what**, one box per rule with a "work done by" dropdown (any work, a provider, a model) and an ordered reviewer list (preferred first, then fallbacks); **Cleanup** toggles. Saving writes the plugin config through Paperclip's own API with your session and leaves the other keys alone.
+Company settings, "Orca bridge" (`/company/settings/orca`). Top to bottom: a save bar (Discard, Reset to defaults, Save; Save is disabled while there are errors, listed in a red box); **Providers, models and roles**, a matrix with a row per provider (name, default role checkboxes, Add model) and its models nested below (model dropdown filled from the catalog or "Other (type it)", launcher dropdown, provider dropdown, role checkboxes greyed when inherited, max at once, sensitive data Allowed/Never, move up/down, remove); a **Workers per day** row under each provider (one number per role the provider or its models can take; 0 = no limit); **Lanes per role**, with a button that loads a proposal from today's caps (you review it and Save; nothing is applied silently), then one card per role with add, remove, reorder and a model dropdown per lane (only models with that role), and a per-model total across roles; **Who reviews what**, one box per rule with a "work done by" dropdown (any work, a provider, a model) and an ordered reviewer list (preferred first, then fallbacks); **Cleanup** toggles. Saving writes the plugin config through Paperclip's own API with your session and leaves the other keys alone.
 
 The model catalog is discovered from read-only files: OpenCode models from `providers.<name>.models` in `~/.config/opencode/opencode.json` (as `<name>/<id>`; model names such as "GLM-5.3" hint the provider), Codex models from the `model` and `review_model` lines of `~/.orca/codex/config.toml`, Claude models from a built-in list, plus every model already in the settings. Paths come from `orcaHome` or `opencodeConfigPath` / `codexConfigPath`.
 
@@ -70,6 +77,10 @@ The model catalog is discovered from read-only files: OpenCode models from `prov
 - **Active by role:** Development (implement), Review, QA, Security, Plan, each with how many are open; a "Watched (no role)" tile appears when sessions registered with `orca_watch_add` are tracked.
 - **Model lanes:** every model in the settings, idle ones included: active / cap (or "no cap"), provider, what its active workers are doing (for example "1 review, 1 security") and open workers. A full lane is marked. Lanes removed from the settings still show while they have open workers.
 - **Active workers:** task (link), model, role, Orca state and how long it has run, longest running first.
+
+- **Lanes by role** (0.6.0, when role lanes are set): each lane number with its model and provider, busy (task link) or free.
+- **Daily limits** (0.6.0): launches today per provider and role against the limit, and when they reset (00:00 UTC).
+- **History** (0.6.0): 24h / 7d / 30d. A stacked bar chart of average busy lanes per model (hourly buckets for 24h, 6-hour for 7d, daily for 30d, UTC), with today's lane total as a line; tables per model (lanes, average busy, use %, peak at once, launches, worker-hours, top roles), per role and role lane set, and per provider. Busy time runs from launch until the watch saw the worker finish, else until it was closed, else now. Capacity is today's settings applied to the whole range. Data from the `lanes-history` handler (`{companyId, range}`), read only, no Orca CLI call. Refusals are not recorded, so they are not shown.
 
 Active means what the lane cap means at launch: the worker's Orca session is `working`, or it has not reported yet and was launched less than 10 minutes ago. Only workers the plugin launched count against a lane. The page refreshes every 30 seconds while visible and has a Refresh button. Data comes from the `lanes-status` handler (one `orca agent list` per request; read only). If the CLI fails, the page shows the error and the open workers on record with their state unknown.
 
@@ -88,6 +99,8 @@ Active means what the lane cap means at launch: the worker's Orca session is `wo
 | `finishedAfterChecks` | 2 |
 | `expiryHours` | 24 |
 | `cliFailureAlertAfter` | 5 |
+| `lanes` | Not set (each model's `maxConcurrent` caps it). Set on the settings page: `{ implement: [{ model: "codex:codex-smart" }, ...], review: [...], qa: [...], security: [...], plan: [...] }` |
+| `providers[].dailyLimits` | Not set (no limits). `{ review: 12, ... }` per role; 0 = no limit |
 | `providers`, `models`, `reviewRules` | Edited on the settings page (defaults follow the company model-lane policy). Old `modelRules` / `sensitiveAllowedModels` / `sensitiveDeniedModels` are migrated on read. |
 | `opencodeConfigPath`, `codexConfigPath` | Catalog sources; default under `orcaHome` |
 | `autoCloseSessions` | true |
@@ -106,7 +119,7 @@ Active means what the lane cap means at launch: the worker's Orca session is `wo
 
 ## Storage
 
-Tables `watch` (migration 001), `worker` and `worktree` (migration 002) in the plugin's database namespace. The job and the tools share it; closing a watch is a conditional `UPDATE ... WHERE status='active'`, so two ticks cannot both fire the same watch. Statuses: `active`, `finished`, `expired`, `removed`.
+Tables `watch` (migration 001), `worker` and `worktree` (migration 002; role columns 003; the role lane number, 004) in the plugin's database namespace. The job and the tools share it; closing a watch is a conditional `UPDATE ... WHERE status='active'`, so two ticks cannot both fire the same watch. Statuses: `active`, `finished`, `expired`, `removed`.
 
 ## Develop
 

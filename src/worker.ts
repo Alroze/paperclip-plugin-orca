@@ -5,6 +5,7 @@ import { loadCatalog } from './catalog.ts';
 import { makeCli } from './cli.ts';
 import { makeGit } from './git.ts';
 import { lanesStatus } from './lanes.ts';
+import { isRange, lanesHistory } from './history.ts';
 import { NS } from './namespace.ts';
 import { withActingAgent } from './acting.ts';
 import { inBackground, withScopeRetry } from './scope-retry.ts';
@@ -69,6 +70,7 @@ export function register(ctx: PluginContext, svc: OrcaService): void {
   ctx.tools.register('orca_worker_send', decl('orca_worker_send'), (p, run) => ops.send(p, run));
   ctx.tools.register('orca_worker_close', decl('orca_worker_close'), (p, run) => ops.close(p, run));
   ctx.tools.register('orca_workers_list', decl('orca_workers_list'), (p, run) => ops.workersList(p, run));
+  ctx.tools.register('orca_lanes', decl('orca_lanes'), (p, run) => ops.lanes(p, run));
   ctx.tools.register('orca_worktree_remove', decl('orca_worktree_remove'), (p, run) => ops.worktreeRemove(p, run));
   // The settings page's dropdowns. The company id is required: background-style calls must name one.
   ctx.data.register('catalog', async (p) => {
@@ -85,6 +87,11 @@ export function register(ctx: PluginContext, svc: OrcaService): void {
   ctx.data.register('lanes-status', async (p) => {
     if (typeof p.companyId !== 'string' || !p.companyId) throw new Error('companyId is required');
     return lanesStatus(svc, p.companyId);
+  });
+  // Historic lane use for the lanes page, from the worker table. Reads only; no Orca CLI call.
+  ctx.data.register('lanes-history', async (p) => {
+    if (typeof p.companyId !== 'string' || !p.companyId) throw new Error('companyId is required');
+    return lanesHistory(svc, p.companyId, isRange(p.range) ? p.range : '24h');
   });
   ctx.jobs.register('poll', () => inBackground(async () => { await svc.poll(); }));
 }

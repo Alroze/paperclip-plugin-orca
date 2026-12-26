@@ -1,7 +1,8 @@
 // Main-menu entry and the lanes page: active Orca workers per role and per model lane for the current company.
-import { useEffect, useRef } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { usePluginData, useHostLocation, useHostNavigation, type PluginPageProps, type PluginSidebarProps } from '@paperclipai/plugin-sdk/ui';
-import type { LaneStatus, LanesStatus, RoleKey } from '../lanes.ts';
+import type { DailyLimitStatus, LaneStatus, LanesStatus, RoleKey, RoleLaneStatus } from '../lanes.ts';
+import type { GroupStat, HistoryRange, LanesHistory } from '../history.ts';
 import { css } from './style.ts';
 
 /** The page's route under the company prefix (manifest slot `orca-lanes-page`). */
@@ -47,7 +48,7 @@ function roleList(l: LaneStatus): string {
 }
 
 function LaneRow({ l }: { l: LaneStatus }) {
-  const full = l.maxConcurrent !== null && l.active !== null && l.active >= l.maxConcurrent;
+  const full = !!l.maxConcurrent && l.active !== null && l.active >= l.maxConcurrent;
   const use = l.active === null ? '?' : String(l.active);
   return (
     <tr>
@@ -56,12 +57,220 @@ function LaneRow({ l }: { l: LaneStatus }) {
       </th>
       <td>{l.providerName}</td>
       <td className="num">
-        <span className={full ? 'full' : undefined}>{l.maxConcurrent === null ? `${use} (no cap)` : `${use} / ${l.maxConcurrent}`}</span>
+        <span className={full ? 'full' : undefined}>{l.maxConcurrent === null ? `${use} (no cap)` : l.maxConcurrent === 0 ? `${use} (no lanes)` : `${use} / ${l.maxConcurrent}`}</span>
         {full && <span className="sr"> lane full</span>}
       </td>
       <td>{roleList(l)}</td>
       <td className="num">{l.open}</td>
     </tr>
+  );
+}
+
+function RoleLanesSection({ roleLanes, cliOk, nav }: { roleLanes: RoleLaneStatus[]; cliOk: boolean; nav: ReturnType<typeof useHostNavigation> }) {
+  return (
+    <section className="card" aria-labelledby="orca-role-lanes">
+      <h3 id="orca-role-lanes">Lanes by role</h3>
+      <p className="hint">Each lane takes one worker of its role. Lane numbers are the preference order: agents use the lowest-numbered free lane that fits.{cliOk ? '' : ' The Orca CLI could not be read, so which lanes are busy is unknown.'}</p>
+      <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(auto-fill,minmax(280px,1fr))' }}>
+        {roleLanes.map((r) => {
+          const busy = r.lanes.filter((l) => l.busy).length;
+          return (
+            <div key={r.role} className="rule" style={{ alignSelf: 'start', alignContent: 'start' }} aria-labelledby={`orca-rl-${r.role}`}>
+              <h4 id={`orca-rl-${r.role}`}>{r.label} <span className="hint">{r.lanes.length ? `${cliOk ? busy : '?'} of ${r.lanes.length} busy` : 'no lanes: launches refused'}</span></h4>
+              {r.lanes.length > 0 && (
+                <ol className="lanes" aria-label={`${r.label} lanes`}>
+                  {r.lanes.map((l) => (
+                    <li key={l.n}>
+                      <span className="no">Lane {l.n}</span>
+                      <span><code>{l.model}</code> <span className="hint">{l.providerName}</span></span>
+                      <span style={{ marginLeft: 'auto' }}>{!cliOk ? <span className="muted">unknown</span> : l.busy ? <>busy: <a {...nav.linkProps(`/issues/${encodeURIComponent(l.busy.task)}`)}>{l.busy.task}</a></> : <span className="muted">free</span>}</span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+              {r.overflow > 0 && <p className="hint">{r.overflow} running worker{r.overflow > 1 ? 's have' : ' has'} no lane (the lanes changed since {r.overflow > 1 ? 'they' : 'it'} started).</p>}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function DailySection({ daily, resetsAt, at }: { daily: DailyLimitStatus[]; resetsAt: number; at: number }) {
+  const shown = daily.filter((d) => d.limit !== null || d.used > 0);
+  const limited = daily.some((d) => d.limit !== null);
+  return (
+    <section className="card" aria-labelledby="orca-daily">
+      <h3 id="orca-daily">Daily limits</h3>
+      <p className="hint">Workers the plugin launched today per provider and role, against the limit set in the settings. Failed launches do not count. Resets at 00:00 UTC (in {duration(resetsAt - at)}).</p>
+      {!limited && <p className="muted">No daily limits are set.</p>}
+      {shown.length > 0 && (
+        <div className="scroll">
+          <table>
+            <caption className="sr">Launches today against the daily limit</caption>
+            <thead><tr><th scope="col">Provider</th><th scope="col">Role</th><th scope="col" className="num">Today / limit</th></tr></thead>
+            <tbody>
+              {shown.map((d) => {
+                const full = d.limit !== null && d.used >= d.limit;
+                return (
+                  <tr key={`${d.provider}:${d.role}`}>
+                    <th scope="row" style={{ fontWeight: 500, color: 'var(--foreground)' }}>{d.providerName}</th>
+                    <td>{d.label}</td>
+                    <td className="num"><span className={full ? 'full' : undefined}>{d.limit === null ? `${d.used} (no limit)` : `${d.used} / ${d.limit}`}</span>{full && <span className="sr"> limit reached</span>}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+const RANGE_LABEL: Record<HistoryRange, string> = { '24h': '24 hours', '7d': '7 days', '30d': '30 days' };
+const MAX_SERIES = 7;
+const num = (n: number, d = 1) => (Math.round(n * 10 ** d) / 10 ** d).toFixed(d);
+const pct = (u: number | null) => (u === null ? '–' : `${Math.round(u * 100)}%`);
+const bucketLabel = (ms: number, range: HistoryRange) => {
+  const iso = new Date(ms).toISOString();
+  return range === '24h' ? iso.slice(11, 16) : range === '7d' ? `${iso.slice(5, 10)} ${iso.slice(11, 13)}h` : iso.slice(5, 10);
+};
+
+/** Colour per model key, fixed by the model's place in the settings (not by its rank), folded into Other past seven. */
+function colours(h: LanesHistory): Map<string, string> {
+  const m = new Map<string, string>();
+  h.models.forEach((x, i) => m.set(x.key, i < MAX_SERIES ? `var(--series-${i + 1})` : 'var(--series-8)'));
+  return m;
+}
+
+function HistoryChart({ h }: { h: LanesHistory }) {
+  const col = colours(h);
+  const order = h.models.map((m) => m.key);
+  // Series past the seventh model share the Other colour; fold them into one stack segment.
+  const folded = new Map<string, { label: string; values: number[]; colour: string }>();
+  for (const sm of [...h.series.models].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key))) {
+    const other = order.indexOf(sm.key) >= MAX_SERIES;
+    const k = other ? '__other' : sm.key;
+    const cur = folded.get(k) ?? { label: other ? 'Other' : sm.model, values: sm.values.map(() => 0), colour: col.get(sm.key) ?? 'var(--series-8)' };
+    sm.values.forEach((v, i) => { cur.values[i]! += v; });
+    folded.set(k, cur);
+  }
+  const series = [...folded.values()];
+  const B = h.series.buckets;
+  const totals = B.map((_, i) => series.reduce((t, x) => t + x.values[i]!, 0));
+  const max = Math.max(1, h.series.capacity ?? 0, ...totals);
+  const yMax = Math.ceil(max);
+  const W = 960, H = 240, L = 34, R = 8, T = 10, Bm = 30;
+  const pw = W - L - R, ph = H - T - Bm, bw = pw / B.length;
+  const y = (v: number) => T + ph - (v / yMax) * ph;
+  const ticks = Array.from(new Set([0, Math.round(yMax / 2), yMax]));
+  const every = h.range === '24h' ? 3 : h.range === '7d' ? 4 : 5;
+  if (!series.length) return <p className="muted">No launched worker was busy in the last {RANGE_LABEL[h.range]}.</p>;
+  return (
+    <figure style={{ margin: 0, display: 'grid', gap: 8 }}>
+      <ul className="legend" aria-label="Models">
+        {series.map((x) => <li key={x.label}><span className="sw" style={{ background: x.colour }} aria-hidden="true" />{x.label}</li>)}
+        {h.series.capacity !== null && <li><svg width="18" height="10" aria-hidden="true"><line x1="0" y1="5" x2="18" y2="5" className="cap" style={{ stroke: 'var(--foreground)', strokeDasharray: '4 3' }} /></svg>lanes today ({h.series.capacity})</li>}
+      </ul>
+      <svg className="chart" viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label={`Average busy lanes per ${h.series.bucketMs >= 86_400_000 ? 'day' : `${h.series.bucketMs / 3_600_000} hours`} over the last ${RANGE_LABEL[h.range]}, stacked by model. The tables below have the numbers.`}>
+        {ticks.map((t) => <g key={t}><line className="grid" x1={L} x2={W - R} y1={y(t)} y2={y(t)} /><text x={L - 6} y={y(t) + 4} textAnchor="end">{t}</text></g>)}
+        {B.map((b, i) => {
+          let acc = 0;
+          return (
+            <g key={b.start}>
+              {series.map((x) => {
+                const v = x.values[i]!;
+                if (v <= 0) return null;
+                const y0 = y(acc), y1 = y(acc + v);
+                acc += v;
+                return <rect key={x.label} x={L + i * bw + 1} width={Math.max(1, bw - 2)} y={y1} height={Math.max(0.5, y0 - y1)} fill={x.colour} stroke="var(--background)" strokeWidth={1} />;
+              })}
+              <rect className="hit" x={L + i * bw} width={bw} y={T} height={ph}>
+                <title>{`${bucketLabel(b.start, h.range)} to ${bucketLabel(b.end, h.range)} UTC\n${series.map((x) => `${x.label}: ${num(x.values[i]!, 2)}`).join('\n')}\nTotal: ${num(totals[i]!, 2)} busy lanes`}</title>
+              </rect>
+              {i % every === 0 && <text x={L + i * bw + bw / 2} y={H - Bm + 14} textAnchor="middle">{bucketLabel(b.start, h.range)}</text>}
+            </g>
+          );
+        })}
+        {h.series.capacity !== null && <line className="cap" x1={L} x2={W - R} y1={y(h.series.capacity)} y2={y(h.series.capacity)} />}
+        <text x={L} y={H - 2}>UTC</text>
+        <text x={W - R} y={H - 2} textAnchor="end">average busy lanes per bucket</text>
+      </svg>
+    </figure>
+  );
+}
+
+function StatCells({ g }: { g: GroupStat }) {
+  return <>
+    <td className="num">{g.capacity ?? '–'}</td><td className="num">{num(g.avgBusy, 2)}</td><td className="num">{pct(g.utilization)}</td>
+    <td className="num">{g.peak}</td><td className="num">{g.launches}</td><td className="num">{num(g.workerHours)}</td>
+  </>;
+}
+const STAT_HEAD = ['Lanes', 'Avg busy', 'Use', 'Peak', 'Launches', 'Worker-hours'];
+
+function HistorySection({ companyId }: { companyId: string }) {
+  const [range, setRange] = useState<HistoryRange>('24h');
+  const q = usePluginData<LanesHistory>('lanes-history', { companyId, range });
+  const h = q.data && q.data.range === range ? q.data : null;
+  const head = (first: string[]) => <thead><tr>{first.map((x) => <th scope="col" key={x}>{x}</th>)}{STAT_HEAD.map((x) => <th scope="col" className="num" key={x}>{x}</th>)}</tr></thead>;
+  return (
+    <section className="card" aria-labelledby="orca-history">
+      <div className="row spread">
+        <h3 id="orca-history">History</h3>
+        <div className="seg" role="group" aria-label="Time range">
+          {(['24h', '7d', '30d'] as HistoryRange[]).map((r) => <button type="button" key={r} aria-pressed={range === r} onClick={() => setRange(r)}>{r}</button>)}
+        </div>
+      </div>
+      <p className="hint">Busy time of the workers the plugin launched: from launch until the watch saw the worker finish (or until it was closed, or now). Avg busy = worker-hours / hours in the range. Use = avg busy / lanes. Lanes come from today's settings ({h?.lanesSet === false ? 'max at once, since role lanes are not set' : 'role lanes'}), applied to the whole range. Times are UTC.</p>
+      {q.error && <div className="banner error" role="alert">Could not load the history: {q.error.message}</div>}
+      {!h && !q.error && <p className="hint" role="status">Loading…</p>}
+      {h && (
+        <>
+          <HistoryChart h={h} />
+          <div className="scroll">
+            <table>
+              <caption className="sr">Lane use per model over the last {RANGE_LABEL[h.range]}</caption>
+              {head(['Model', 'Provider'])}
+              <tbody>
+                {h.models.filter((m) => m.inSettings || m.workerHours > 0 || m.launches > 0).map((m) => (
+                  <tr key={m.key}>
+                    <th scope="row" style={{ fontWeight: 500, color: 'var(--foreground)', whiteSpace: 'normal' }}><code>{m.model}</code>{m.inSettings ? '' : <span className="hint"> (no longer in the settings)</span>}
+                      {m.topRoles.length > 0 && <div className="hint">{m.topRoles.slice(0, 3).map((r) => `${SHORT[r.role]} ${num(r.hours)} h`).join(', ')}</div>}</th>
+                    <td>{m.providerName}</td>
+                    <StatCells g={m} />
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="scroll">
+            <table>
+              <caption className="sr">Lane use per role and per role lane set</caption>
+              {head(['Role', 'Model'])}
+              <tbody>
+                {h.roles.map((r) => (
+                  <Fragment key={r.key}>
+                    <tr className="prov"><td>{r.label}</td><td>all</td><StatCells g={r} /></tr>
+                    {h.roleModels.filter((x) => x.role === r.key).map((x) => (
+                      <tr key={x.key} className="model"><td>{x.providerName}</td><td><code>{x.model}</code></td><StatCells g={x} /></tr>
+                    ))}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="scroll">
+            <table>
+              <caption className="sr">Lane use per provider</caption>
+              {head(['Provider'])}
+              <tbody>{h.providers.map((p) => <tr key={p.key}><th scope="row" style={{ fontWeight: 500, color: 'var(--foreground)' }}>{p.label}</th><StatCells g={p} /></tr>)}</tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -120,7 +329,7 @@ export function OrcaLanesPage({ context }: PluginPageProps) {
 
           <section className="card" aria-labelledby="orca-by-lane">
             <h3 id="orca-by-lane">Model lanes</h3>
-            <p className="hint">Active against the cap, company-wide. Only workers the plugin launched count against a lane. Open counts every worker not yet closed, finished ones included.</p>
+            <p className="hint">Active against the cap, company-wide{d.roleLanes ? ' (with role lanes set, the cap is the model\'s lanes across every role)' : ''}. Only workers the plugin launched count against a lane. Open counts every worker not yet closed, finished ones included.</p>
             <div className="scroll">
               <table>
                 <caption className="sr">Active workers per model lane</caption>
@@ -129,6 +338,9 @@ export function OrcaLanesPage({ context }: PluginPageProps) {
               </table>
             </div>
           </section>
+
+          {d.roleLanes && <RoleLanesSection roleLanes={d.roleLanes} cliOk={d.cli.ok} nav={nav} />}
+          <DailySection daily={d.daily} resetsAt={d.dailyResetsAt} at={d.generatedAt} />
 
           <section className="card" aria-labelledby="orca-workers">
             <h3 id="orca-workers">{d.cli.ok ? 'Active workers' : 'Open workers (state unknown)'}</h3>
@@ -156,6 +368,7 @@ export function OrcaLanesPage({ context }: PluginPageProps) {
           </section>
         </>
       )}
+      <HistorySection companyId={companyId} />
     </section>
   );
 }
