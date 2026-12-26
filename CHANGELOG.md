@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1
+
+- `limited` on `orca_worker_launch` and `orca_lanes`: provider ids the caller reports as usage-limited (for example `["anthropic"]` after a Claude usage limit). Their models count as not allowed, so a backup lane can open (QA or security on Codex when Claude is limited).
+
 ## 0.7.0
 
 - **Automatic lane picking.** `orca_worker_launch` no longer needs `agent` and `model`. Leave both out (or pass `model: "auto"`) and the plugin walks the lanes of the purpose in order and takes the first free lane whose model passes every check an explicit launch makes: role, data rule (sensitive work never goes to a never-sensitive model), independence and review rules (using `reviews`), the provider's daily limit for the role, and the backup rule. Without role lanes it walks `models[]` in order with the `maxConcurrent` caps. When only the fallback reviewer may judge the work (nothing independent, or the implementer is unknown), auto takes the fallback reviewer's lane; if that lane is busy the work waits. Giving only one of agent/model is refused; giving both works as before.

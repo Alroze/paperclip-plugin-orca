@@ -10,6 +10,8 @@ import type { WorkerRow } from './store.ts';
 export interface PickCtx {
   s: Settings; role: Role; data: string; judged: Judged;
   occ: Occupancy | null; open: WorkerRow[]; agents: OrcaAgent[]; now: number; counts: Map<string, number>;
+  /** Provider ids the caller reports as usage-limited right now (e.g. a Claude usage limit): treated as not allowed. */
+  limited?: string[];
 }
 export interface Verdict {
   /** Lane number (lanes set) or null (models[] order). */
@@ -30,6 +32,7 @@ function ruleWhy(c: PickCtx, key: string, allowed: Set<string>, explicit = false
   if (!e) return 'not a listed model';
   if (!explicit && e.model.endsWith('*')) return 'wildcard entry; give the model explicitly';
   if (!rolesOf(c.s, e).includes(c.role)) return `no ${roleWord(c.role)} role`;
+  if (c.limited?.includes(e.provider)) return 'its provider is usage-limited now (reported by the caller)';
   if (c.data === 'sensitive' && entriesFor(c.s, e.agent, e.model).some((x) => x.sensitive === 'never')) return 'refuses sensitive data';
   if (!allowed.has(key)) {
     return c.judged.kind === 'unknown'

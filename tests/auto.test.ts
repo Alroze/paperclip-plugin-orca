@@ -132,6 +132,15 @@ describe('backup lanes', () => {
     h.store.workers.at(-1)!.sessionId = 'gone';
     assert.deepEqual(picked(await explicit(h, CODEX, { purpose: 'qa', worktree: '/wt/d' })), ['codex-smart', 3, false]);
   });
+  test('a backup lane opens when the caller reports the main provider usage-limited', async () => {
+    const h = multi({ lanes: QA });
+    await auto(h, { worktree: '/wt/a' }); // nvidia implements
+    assert.deepEqual(picked(await auto(h, { purpose: 'qa', worktree: '/wt/b', limited: ['anthropic'] })), ['codex-smart', 3, true]);
+    h.store.workers.at(-1)!.sessionId = 'gone';
+    assert.deepEqual(picked(await explicit(h, CODEX, { purpose: 'qa', worktree: '/wt/c', limited: 'Anthropic' })), ['codex-smart', 3, false]);
+    const e = (await explicit(h, CODEX, { purpose: 'qa', worktree: '/wt/d' })).error!;
+    assert.match(e, /only backup QA lanes/);
+  });
   test('orca_lanes marks backup lanes', async () => {
     const h = multi({ lanes: QA });
     const r = await h.svc.ops.lanes({}, RUN);

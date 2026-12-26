@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.7.0",
+  "version": "0.7.1",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -200,6 +200,11 @@
           "reviews": {
             "type": "string",
             "description": "For review: worker id or session of the work being reviewed, or the task identifier when the work was done outside a plugin worker (then only the fallback reviewer may review it if no implementer is known). For qa or security: a task identifier or worker id (default: this task)."
+          },
+          "limited": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Provider ids that are usage-limited right now (for example [\"anthropic\"] after a Claude usage limit). Their models are treated as not allowed for this launch, which can open a backup lane."
           }
         }
       }
@@ -317,6 +322,11 @@
           "reviews": {
             "type": "string",
             "description": "As in orca_worker_launch: the worker or task being judged."
+          },
+          "limited": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Provider ids that are usage-limited right now (for example [\"anthropic\"] after a Claude usage limit). Their models are treated as not allowed for this launch, which can open a backup lane."
           }
         }
       }

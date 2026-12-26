@@ -149,7 +149,7 @@ export class Ops {
     const found = judging ? await this.implementers(s, run.companyId, role, str(p.reviews), t.issue, tree.path) : null;
     if (found && 'error' in found) return fail(found.error);
     if (found) judged = found.unknownModel ? { kind: 'unknown' } : { kind: 'implementers', implementers: found.implementers };
-    const pctx: PickCtx = { s, role, data, judged, occ, open, agents, now, counts };
+    const pctx: PickCtx = { s, role, data, judged, occ, open, agents, now, counts, limited: limitedList(p.limited) };
 
     let picked: number | null = null;
     if (auto) {
@@ -447,7 +447,7 @@ export class Ops {
         judged = found.unknownModel ? { kind: 'unknown' } : { kind: 'implementers', implementers: found.implementers };
       }
       fitting = new Set(allowedFor(s, purpose as Role, data, judged).map(ruleKey));
-      pctx = { s, role: purpose as Role, data, judged, occ, open, agents, now, counts };
+      pctx = { s, role: purpose as Role, data, judged, occ, open, agents, now, counts, limited: limitedList((params as Record<string, unknown> | null)?.limited) };
     }
     // The same verdicts auto picking uses, keyed by lane number (lanes set) or model key.
     const vs = pctx ? verdicts(pctx) : [];
@@ -687,4 +687,10 @@ const brief = (a: OrcaAgent) => ({ session: a.orcaSessionId, title: a.title ?? n
 export function blankWorker(o: Partial<WorkerRow> & Pick<WorkerRow, 'id' | 'companyId' | 'issueId' | 'issueIdentifier' | 'agentId' | 'source' | 'launchedAt'>): WorkerRow {
   return { runId: null, agentKind: null, model: null, rule: null, dataClass: null, purpose: null, provider: null, reviewsWorkerId: null, lane: null, worktree: null, repo: null, terminalHandle: null, sessionId: null, watchId: null,
     collectedAt: null, firedAt: null, missCount: 0, closingAt: null, closedAt: null, closeReason: null, ...o };
+}
+
+/** `limited`: provider ids (array or comma-separated) the caller reports as usage-limited now. */
+function limitedList(v: unknown): string[] {
+  const a = Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : [];
+  return a.filter((x): x is string => typeof x === 'string').map((x) => x.trim().toLowerCase()).filter(Boolean);
 }
