@@ -1,0 +1,74 @@
+{
+  "id": "mzaferyahsi.orca",
+  "apiVersion": 1,
+  "version": "0.1.0",
+  "displayName": "Orca bridge",
+  "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
+  "author": "mzaferyahsi",
+  "categories": ["automation"],
+  "capabilities": [
+    "agent.tools.register",
+    "jobs.schedule",
+    "issues.read",
+    "issue.comments.create",
+    "issues.wakeup",
+    "database.namespace.read",
+    "database.namespace.write",
+    "database.namespace.migrate"
+  ],
+  "entrypoints": { "worker": "./dist/worker.js" },
+  "database": { "namespaceSlug": "orca_watch", "migrationsDir": "migrations" },
+  "jobs": [
+    { "jobKey": "poll", "displayName": "Check Orca workers", "description": "Runs orca agent list once and wakes the assignee of every task whose watched worker finished.", "schedule": "* * * * *" }
+  ],
+  "tools": [
+    {
+      "name": "orca_watch_add",
+      "displayName": "Watch an Orca worker",
+      "description": "Register a watch so the task assignee is woken when an Orca worker stops working. Give exactly one of session or worktree. Only the task's current assignee may call it. After it returns, set your 4-hour backstop monitor and end the run.",
+      "parametersSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["task", "verify"],
+        "properties": {
+          "task": { "type": "string", "description": "Task identifier (ALR-123) or issue UUID." },
+          "session": { "type": "string", "description": "Orca session id (UUID) of the worker." },
+          "worktree": { "type": "string", "description": "Orca worktree path or name; watches every worker in it." },
+          "verify": { "type": "string", "description": "What to check when the worker finishes. Shown in the wake-up comment." }
+        }
+      }
+    },
+    {
+      "name": "orca_watch_list",
+      "displayName": "List Orca watches",
+      "description": "List active Orca watches in your company, optionally for one task, with age and last seen Orca state.",
+      "parametersSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "task": { "type": "string", "description": "Task identifier or issue UUID to filter by." } }
+      }
+    },
+    {
+      "name": "orca_watch_remove",
+      "displayName": "Remove an Orca watch",
+      "description": "Remove an active watch by id. Only the agent that registered it or the task's current assignee may remove it.",
+      "parametersSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["watchId"],
+        "properties": { "watchId": { "type": "string", "description": "Watch id returned by orca_watch_add or orca_watch_list." } }
+      }
+    }
+  ],
+  "instanceConfigSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "orcaCliPath": { "type": "string", "title": "Orca CLI path", "default": "/home/paperclip/.local/bin/orca-ide" },
+      "orcaHome": { "type": "string", "title": "HOME for the Orca CLI", "description": "The CLI reads its config from here (XDG_CONFIG_HOME is HOME/.config).", "default": "/home/paperclip" },
+      "finishedAfterChecks": { "type": "integer", "title": "Consecutive checks before a worker counts as finished or closed", "minimum": 1, "maximum": 20, "default": 2 },
+      "expiryHours": { "type": "integer", "title": "Hours before a watch expires", "minimum": 1, "maximum": 720, "default": 24 },
+      "cliFailureAlertAfter": { "type": "integer", "title": "Consecutive Orca CLI failures before the plugin reports unhealthy", "minimum": 1, "maximum": 1000, "default": 5 }
+    }
+  }
+}

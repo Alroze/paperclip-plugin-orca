@@ -1,0 +1,210 @@
+// The three tools and the poll job. All Paperclip, Orca and clock access comes in through Deps so tests can fake it.
+import { evaluate, type Decision, type Outcome } from './detect.ts';
+import type { Settings } from './config.ts';
+import { UUID, inWorktree, type OrcaAgent, type OrcaLister } from './orca.ts';
+import type { Store, WatchRow } from './store.ts';
+
+export interface IssueInfo { id: string; identifier: string; status: string; assigneeAgentId: string | null }
+export interface IssuesPort {
+  get(issueIdOrIdentifier: string, companyId: string): Promise<IssueInfo | null>;
+  comment(issueId: string, body: string, companyId: string): Promise<void>;
+  wake(issueId: string, companyId: string, opts: { reason: string; idempotencyKey: string }): Promise<{ queued: boolean }>;
+}
+export interface Deps {
+  store: Store;
+  issues: IssuesPort;
+  settings(): Promise<Settings>;
+  /** Builds the lister from the current settings (path, HOME). */
+  lister(s: Settings): OrcaLister;
+  now(): number;
+  uuid(): string;
+  log: { info(m: string, meta?: Record<string, unknown>): void; warn(m: string, meta?: Record<string, unknown>): void; error(m: string, meta?: Record<string, unknown>): void };
+}
+export interface RunCtx { agentId: string; runId: string; companyId: string }
+export interface ToolOut { content?: string; data?: unknown; error?: string }
+
+const CLOSED = new Set(['done', 'cancelled']);
+const fail = (error: string): ToolOut => ({ error });
+const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+const excerpt = (s?: string) => (s ?? '').replace(/\s+/g, ' ').trim().slice(0, 400);
+
+export function age(ms: number): string {
+  const m = Math.max(0, Math.floor(ms / 60_000));
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`;
+}
+
+export class OrcaService {
+  readonly d: Deps;
+  /** Consecutive Orca CLI failures in the poller. */
+  cliFailures = 0;
+  lastCliError: string | null = null;
+  private polling = false;
+  constructor(d: Deps) { this.d = d; }
+
+  // ---- tools -------------------------------------------------------------------------------------------------------
+
+  async add(params: unknown, run: RunCtx): Promise<ToolOut> {
+    const p = (params ?? {}) as Record<string, unknown>;
+    const task = str(p.task), session = str(p.session), worktree = str(p.worktree), verify = str(p.verify);
+    if (!task) return fail('task is required (identifier like ALR-123 or an issue UUID).');
+    if (!verify) return fail('verify is required: say what to check when the worker finishes.');
+    if (!!session === !!worktree) return fail('Give exactly one of session (Orca session id) or worktree (path or name).');
+    if (session && !UUID.test(session)) return fail('session must be an Orca session id (UUID). Use worktree for a path or name.');
+
+    const issue = await this.issue(task, run.companyId);
+    if (!issue) return fail(`Task ${task} was not found in your company.`);
+    if (issue.assigneeAgentId !== run.agentId) return fail(`Only the current assignee of ${issue.identifier} may register a watch on it.`);
+    if (CLOSED.has(issue.status)) return fail(`${issue.identifier} is ${issue.status}; there is nothing to wake.`);
+
+    const kind = session ? 'session' : 'worktree';
+    const target = session || worktree;
+    const { id, refreshed } = await this.d.store.upsert(
+      { companyId: run.companyId, issueId: issue.id, issueIdentifier: issue.identifier, agentId: run.agentId, runId: run.runId || null, kind, target, verify },
+      this.d.uuid(), this.d.now());
+
+    let found: boolean | null = null;
+    try {
+      const agents = await this.d.lister(await this.d.settings())();
+      found = agents.some((a) => (kind === 'session' ? a.orcaSessionId === target : inWorktree(a, target)));
+    } catch (e) {
+      this.d.log.warn('orca agent list failed while registering a watch', { error: String(e instanceof Error ? e.message : e).slice(0, 200) });
+    }
+    const note = found === true ? '' : found === false
+      ? ` Warning: no Orca ${kind} matching "${target}" is listed right now; the watch is kept, and a ${kind} that stays missing is reported as closed. Check the ${kind}.`
+      : ' The Orca CLI could not be queried just now, so the target was not checked.';
+    return {
+      content: `${refreshed ? 'Refreshed' : 'Registered'} watch ${id}: ${issue.identifier} will be woken when the Orca ${kind} ${target} stops working.${note} Set your 4-hour backstop monitor now and end this run.`,
+      data: { watchId: id, task: issue.identifier, kind, target, targetFound: found },
+    };
+  }
+
+  async list(params: unknown, run: RunCtx): Promise<ToolOut> {
+    const task = str((params as Record<string, unknown> | undefined)?.task);
+    let issueId: string | undefined;
+    if (task) {
+      const issue = await this.issue(task, run.companyId);
+      if (!issue) return fail(`Task ${task} was not found in your company.`);
+      issueId = issue.id;
+    }
+    const rows = await this.d.store.listActive(run.companyId, issueId);
+    const now = this.d.now();
+    const watches = rows.map((w) => ({
+      watchId: w.id, task: w.issueIdentifier, kind: w.kind, target: w.target, registeredByAgentId: w.agentId, age: age(now - w.createdAt),
+      lastState: w.lastState ?? 'not checked yet', verify: w.verify,
+    }));
+    const content = watches.length
+      ? watches.map((w) => `${w.watchId}  ${w.task}  ${w.kind} ${w.target}  age ${w.age}  last state: ${w.lastState}`).join('\n')
+      : 'No active Orca watches.';
+    return { content, data: { watches } };
+  }
+
+  async remove(params: unknown, run: RunCtx): Promise<ToolOut> {
+    const id = str((params as Record<string, unknown> | undefined)?.watchId);
+    if (!id) return fail('watchId is required.');
+    if (!UUID.test(id)) return fail('watchId must be a watch id from orca_watch_list.');
+    const w = await this.d.store.get(run.companyId, id);
+    if (!w || w.status !== 'active') return fail(`No active watch ${id} in your company.`);
+    if (w.agentId !== run.agentId) {
+      const issue = await this.issue(w.issueId, run.companyId);
+      if (!issue || issue.assigneeAgentId !== run.agentId) return fail(`Only the agent that registered watch ${id} or the current assignee of ${w.issueIdentifier} may remove it.`);
+    }
+    const removed = await this.d.store.close(w.id, 'removed', 'removed', this.d.now());
+    return { content: removed ? `Removed watch ${id} (${w.issueIdentifier}, ${w.kind} ${w.target}).` : `Watch ${id} had already finished.` };
+  }
+
+  private async issue(ref: string, companyId: string): Promise<IssueInfo | null> {
+    try { return await this.d.issues.get(ref, companyId); } catch { return null; }
+  }
+
+  // ---- poller ------------------------------------------------------------------------------------------------------
+
+  /** One tick: a single `orca agent list`, then each active watch. Returns a small summary for logs and tests. */
+  async poll(): Promise<{ checked: number; hits: number; cliOk: boolean }> {
+    if (this.polling) return { checked: 0, hits: 0, cliOk: true };
+    this.polling = true;
+    try {
+      const watches = await this.d.store.listActive();
+      if (!watches.length) return { checked: 0, hits: 0, cliOk: true };
+      const s = await this.d.settings();
+      let agents: OrcaAgent[] | null = null;
+      try {
+        agents = await this.d.lister(s)();
+        if (this.cliFailures > 0) this.d.log.info('orca agent list works again', { afterFailures: this.cliFailures });
+        this.cliFailures = 0; this.lastCliError = null;
+      } catch (e) {
+        this.cliFailures++;
+        this.lastCliError = String(e instanceof Error ? e.message : e).slice(0, 300);
+        this.d.log.warn('orca agent list failed; watches are kept and retried next tick', { consecutive: this.cliFailures, error: this.lastCliError });
+        if (this.cliFailures === s.cliFailureAlertAfter) this.d.log.error('orca agent list keeps failing; Orca watches cannot fire', { consecutive: this.cliFailures, error: this.lastCliError });
+      }
+      let hits = 0;
+      const now = this.d.now();
+      for (const w of watches) {
+        try {
+          const decision = evaluate({ kind: w.kind, target: w.target, createdAtMs: w.createdAt, missCount: w.missCount, notWorkingCount: w.notWorkingCount }, agents, now, s);
+          if (!decision) continue;
+          if (decision.kind === 'keep') { await this.d.store.progress(w.id, decision.progress, now); continue; }
+          if (await this.finish(w, decision)) hits++;
+        } catch (e) {
+          this.d.log.warn('watch check failed; retried next tick', { watchId: w.id, task: w.issueIdentifier, error: String(e instanceof Error ? e.message : e).slice(0, 200) });
+        }
+      }
+      return { checked: watches.length, hits, cliOk: agents !== null };
+    } finally { this.polling = false; }
+  }
+
+  health(s: Pick<Settings, 'cliFailureAlertAfter'>): { status: 'ok' | 'error'; message?: string; details: Record<string, unknown> } {
+    const bad = this.cliFailures >= s.cliFailureAlertAfter;
+    return { status: bad ? 'error' : 'ok', ...(bad ? { message: `orca agent list failed ${this.cliFailures} times in a row: ${this.lastCliError}` } : {}), details: { cliFailures: this.cliFailures } };
+  }
+
+  private async finish(w: WatchRow, decision: Extract<Decision, { kind: 'hit' }>): Promise<boolean> {
+    const { store, issues } = this.d;
+    const now = this.d.now();
+    // A transient lookup error throws here and the watch is retried next tick.
+    const issue = await issues.get(w.issueId, w.companyId);
+    if (!issue || CLOSED.has(issue.status)) {
+      if (await store.close(w.id, 'finished', issue ? `issue_${issue.status}` : 'issue_missing', now, decision.progress.lastState)) {
+        this.d.log.info('watch closed quietly', { watchId: w.id, task: w.issueIdentifier, reason: issue ? issue.status : 'issue missing' });
+      }
+      return false;
+    }
+    // Claim first so two overlapping ticks cannot both comment; give the claim back if the comment fails.
+    const status = decision.outcome === 'expired' ? 'expired' : 'finished';
+    if (!(await store.close(w.id, status, decision.outcome, now, decision.progress.lastState))) return false;
+    try {
+      await issues.comment(issue.id, this.body(w, decision, now), w.companyId);
+    } catch (e) {
+      await store.reopen(w.id);
+      throw e;
+    }
+    // Plugin-authored comments never wake anyone, so wake the assignee explicitly. The key makes a retry harmless.
+    try {
+      const r = await issues.wake(issue.id, w.companyId, { reason: 'orca_worker_finished', idempotencyKey: `orca-watch:${w.id}:${decision.outcome}` });
+      this.d.log.info('watch fired', { watchId: w.id, task: w.issueIdentifier, outcome: decision.outcome, wakeQueued: r.queued });
+    } catch (e) {
+      this.d.log.warn('comment posted but the wake-up failed', { watchId: w.id, task: w.issueIdentifier, error: String(e instanceof Error ? e.message : e).slice(0, 200) });
+    }
+    return true;
+  }
+
+  private body(w: WatchRow, d: Extract<Decision, { kind: 'hit' }>, now: number): string {
+    const head = d.outcome === 'finished' ? 'Orca worker finished'
+      : d.outcome === 'attention' ? 'Orca worker needs attention'
+      : d.outcome === 'closed' ? 'Orca worker closed or not found'
+      : 'Orca watch expired: worker still running or not reported';
+    const lines = d.outcome === 'closed' || !d.rows.length
+      ? [`- ${w.kind} \`${w.target}\`: **${d.outcome === 'closed' ? 'closed or not found' : d.progress.lastState}**`]
+      : d.rows.map((a) => `- \`${a.agent ?? '?'}\` session \`${a.orcaSessionId}\` in \`${a.workspace ?? '?'}\`: **${a.state}**${a.lastAssistantMessage ? `. Last message: "${excerpt(a.lastAssistantMessage)}"` : ''}`);
+    const sessionHint = w.kind === 'session' ? w.target : '<session>';
+    return [
+      `**${head}** (automated Orca bridge, ${new Date(now).toISOString().slice(0, 16).replace('T', ' ')} UTC)`,
+      ...lines,
+      w.kind === 'worktree' ? `- Worktree watched: \`${w.target}\`` : null,
+      `- To verify: ${w.verify}`,
+      `Read the full result with \`orca agent read ${sessionHint}\`, verify it, then continue the flow. Clear the backstop monitor once the worker's work is done. If you send the worker more work, register it again with \`orca_watch_add\`.`,
+    ].filter(Boolean).join('\n');
+  }
+}
+
+export type { Outcome };
