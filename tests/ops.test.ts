@@ -258,6 +258,18 @@ describe('automatic session close', () => {
     assert.equal(h.store.workers[0]!.closeReason, 'gone');
     assert.deepEqual(h.orca.closed, []);
   });
+  test('a launch that never got an Orca session is closed as never_started after 2 hours, not before', async () => {
+    const h = harness();
+    await finished(h);
+    const w = h.store.workers[0]!;
+    w.sessionId = null; w.terminalHandle = null; w.launchedAt = h.clock.t;
+    h.agents.list = [];
+    await tick(h, 60);
+    assert.equal(h.store.workers[0]!.closedAt, null, 'one hour in, it stays open');
+    await tick(h, 61);
+    assert.equal(h.store.workers[0]!.closeReason, 'never_started');
+    assert.deepEqual(h.orca.closed, [], 'no Orca close call for a session that never existed');
+  });
   test('a watched session (orca_watch_add) is tracked and cleaned up the same way', async () => {
     const h = harness();
     h.agents.list = [worker({ state: 'working' })];

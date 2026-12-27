@@ -16,6 +16,8 @@ const CLOSED = new Set(['done', 'cancelled']);
 const HOUR = 3_600_000;
 /** A claim older than this is taken to belong to a crashed tick and may be claimed again. */
 const STALE_CLAIM_MS = 10 * 60_000;
+/** A launch with no Orca session bound after this long never started. */
+const NEVER_STARTED_MS = 2 * 60 * 60_000;
 /** After a worktree fails a removal check it is looked at again after this long. */
 const RECHECK_MS = 10 * 60_000;
 const MAX_REMOVALS_PER_TICK = 3;
@@ -686,6 +688,8 @@ export class Ops {
             else await this.d.store.updateWorker(w.id, { missCount: miss });
             continue;
           }
+          // A launch Orca never started (no session was ever bound) holds nothing; drop it once it is clearly dead.
+          if (!a && !w.sessionId && now - w.launchedAt >= NEVER_STARTED_MS) { await this.d.store.finishWorkerClose(w.id, 'never_started', now); continue; }
           if (a && w.missCount) await this.d.store.updateWorker(w.id, { missCount: 0 });
           if (!a || !s.autoCloseSessions || a.state !== 'done' || w.firedAt === null) continue;
           if (active.some((x) => x.id === w.watchId || (x.issueId === w.issueId && (x.target === w.sessionId || x.target === w.worktree)))) continue;

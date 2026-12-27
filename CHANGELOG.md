@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1
+
+- Cleanup closes a launch that never got an Orca session (no session bound 2 hours after launch) as `never_started`, without an Orca close call. Such rows held no lane but stayed open forever and inflated the lane history.
+
 ## 0.8.0
 
 - **Lane waitlist.** A launch refused for lack of room (auto finding every allowed lane busy or the daily limit used; an explicit model with no free lane, a full cap or a used-up daily limit while nothing else that fits has room) now leaves a waiter, one per task and purpose, and the refusal ends with "Queued: the Orca plugin will wake you on this task when a <role> lane frees (or the daily limit resets). Don't poll or retry before then." Policy refusals (data rule, allowlist and roles, independence and review rules, no lanes for the role, no lane for the model, backup-only lanes, nothing allowed) never queue.
