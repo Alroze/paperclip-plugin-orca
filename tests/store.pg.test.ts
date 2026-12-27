@@ -18,7 +18,7 @@ const guard = await import(HOST_DB).catch(() => null) as null | {
 const pg = await startPg();
 const skip = !pg;
 let store: PgStore;
-const migration = ['001_init.sql', '002_workers.sql', '003_worker_roles.sql', '004_worker_lane.sql', '005_lane_waiter.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')).join('\n');
+const migration = ['001_init.sql', '002_workers.sql', '003_worker_roles.sql', '004_worker_lane.sql', '005_lane_waiter.sql', '006_worker_reviews_issue.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')).join('\n');
 
 before(async () => {
   if (!pg) return;
@@ -36,6 +36,7 @@ after(async () => { await pg?.stop(); });
 
 const w = (over = {}) => ({ companyId: COMPANY, issueId: ISSUE, issueIdentifier: 'ALR-123', agentId: AGENT, runId: null, kind: 'session' as const, target: SESSION, verify: 'v', ...over });
 const ID = (n: number) => `eeeeeeee-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const OTHER_ISSUE_ID = 'cccccccc-0000-4000-8000-000000000099';
 
 describe('PgStore', { skip }, () => {
   test('the host SQL guard was available', () => { if (!guard) console.log('note: host SQL guard not found, statements were not guard-checked'); });
@@ -77,7 +78,7 @@ describe('PgStore', { skip }, () => {
     assert.equal(row.sessionId, null);
   });
   test('workers: insert, patch, claim-before-close is won once, markFired, company scoping', async () => {
-    const base = { companyId: COMPANY, issueId: ISSUE, issueIdentifier: 'ALR-123', agentId: AGENT, runId: null, source: 'launched' as const, agentKind: 'claude', model: 'claude-sonnet-5-6', rule: 'claude:claude-sonnet-5-6', dataClass: 'code', purpose: 'implement', provider: 'anthropic', reviewsWorkerId: null, lane: 2,
+    const base = { companyId: COMPANY, issueId: ISSUE, issueIdentifier: 'ALR-123', agentId: AGENT, runId: null, source: 'launched' as const, agentKind: 'claude', model: 'claude-sonnet-5-6', rule: 'claude:claude-sonnet-5-6', dataClass: 'code', purpose: 'implement', provider: 'anthropic', reviewsWorkerId: null, reviewsIssueId: OTHER_ISSUE_ID, lane: 2,
       worktree: '/x/w', repo: 'r', terminalHandle: 'term_1', sessionId: null, watchId: ID(9), launchedAt: Date.parse('2026-12-26T10:00:00Z'), collectedAt: null, firedAt: null, missCount: 0, closingAt: null, closedAt: null, closeReason: null };
     await store.insertWorker({ id: ID(20), ...base });
     await store.updateWorker(ID(20), { sessionId: SESSION, collectedAt: Date.parse('2026-12-26T10:30:00Z') });
@@ -87,6 +88,7 @@ describe('PgStore', { skip }, () => {
     assert.equal(w!.collectedAt, Date.parse('2026-12-26T10:30:00Z'));
     assert.equal(w!.firedAt, Date.parse('2026-12-26T10:40:00Z'));
     assert.equal(w!.lane, 2);
+    assert.equal(w!.reviewsIssueId, OTHER_ISSUE_ID, 'migration 006 column round-trips');
     assert.equal((await store.listWorkers(OTHER_COMPANY)).length, 0);
     const now = Date.parse('2026-12-26T11:00:00Z');
     assert.equal(await store.claimWorkerClose(ID(20), now, 600_000), true);

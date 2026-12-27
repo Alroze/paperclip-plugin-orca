@@ -86,6 +86,8 @@ export interface WorkerRow {
   id: string; companyId: string; issueId: string; issueIdentifier: string; agentId: string; runId: string | null;
   source: 'launched' | 'watched'; agentKind: string | null; model: string | null; rule: string | null; dataClass: string | null;
   purpose: string | null; provider: string | null; reviewsWorkerId: string | null;
+  /** The task whose work this (review, QA or security) worker judges, when it is not the worker's own task (0.9.0). */
+  reviewsIssueId: string | null;
   /** Role lane number it was launched in (lanes set); null otherwise. */
   lane: number | null;
   worktree: string | null; repo: string | null; terminalHandle: string | null; sessionId: string | null; watchId: string | null;
@@ -124,7 +126,7 @@ export function workerFromRow(r: Record<string, unknown>): WorkerRow {
   const t = (k: string) => (r[k] === null || r[k] === undefined ? null : String(r[k]));
   return {
     id: String(r.id), companyId: String(r.company_id), issueId: String(r.issue_id), issueIdentifier: String(r.issue_identifier), agentId: String(r.agent_id), runId: t('run_id'),
-    source: r.source as WorkerRow['source'], agentKind: t('agent_kind'), model: t('model'), rule: t('rule'), dataClass: t('data_class'), purpose: t('purpose'), provider: t('provider'), reviewsWorkerId: t('reviews_worker_id'),
+    source: r.source as WorkerRow['source'], agentKind: t('agent_kind'), model: t('model'), rule: t('rule'), dataClass: t('data_class'), purpose: t('purpose'), provider: t('provider'), reviewsWorkerId: t('reviews_worker_id'), reviewsIssueId: t('reviews_issue_id'),
     lane: r.lane === null || r.lane === undefined ? null : Number(r.lane), worktree: t('worktree'), repo: t('repo'),
     terminalHandle: t('terminal_handle'), sessionId: t('session_id'), watchId: t('watch_id'), launchedAt: ms(r.launched_at) ?? 0, collectedAt: ms(r.collected_at), firedAt: ms(r.fired_at),
     missCount: Number(r.miss_count), closingAt: ms(r.closing_at), closedAt: ms(r.closed_at), closeReason: t('close_reason'),
@@ -222,9 +224,9 @@ export class PgStore implements Store {
   // ---- workers ----
   async insertWorker(w: WorkerRow): Promise<void> {
     await this.db.execute(
-      `INSERT INTO ${NS}.worker (id,company_id,issue_id,issue_identifier,agent_id,run_id,source,agent_kind,model,rule,data_class,worktree,repo,terminal_handle,session_id,watch_id,launched_at,miss_count,purpose,provider,reviews_worker_id,lane)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,0,$18,$19,$20,$21)`,
-      [w.id, w.companyId, w.issueId, w.issueIdentifier, w.agentId, w.runId, w.source, w.agentKind, w.model, w.rule, w.dataClass, w.worktree, w.repo, w.terminalHandle, w.sessionId, w.watchId, iso(w.launchedAt), w.purpose, w.provider, w.reviewsWorkerId, w.lane]);
+      `INSERT INTO ${NS}.worker (id,company_id,issue_id,issue_identifier,agent_id,run_id,source,agent_kind,model,rule,data_class,worktree,repo,terminal_handle,session_id,watch_id,launched_at,miss_count,purpose,provider,reviews_worker_id,lane,reviews_issue_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,0,$18,$19,$20,$21,$22)`,
+      [w.id, w.companyId, w.issueId, w.issueIdentifier, w.agentId, w.runId, w.source, w.agentKind, w.model, w.rule, w.dataClass, w.worktree, w.repo, w.terminalHandle, w.sessionId, w.watchId, iso(w.launchedAt), w.purpose, w.provider, w.reviewsWorkerId, w.lane, w.reviewsIssueId]);
   }
   async listWorkers(companyId: string | undefined, o: WorkerQuery = {}): Promise<WorkerRow[]> {
     const where: string[] = []; const params: unknown[] = [];

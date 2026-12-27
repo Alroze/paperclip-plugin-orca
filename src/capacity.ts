@@ -3,6 +3,7 @@
 import { ROLES, ROLE_NAMES, dailyLimitOf, entriesFor, entryKey, guessProvider, providerOf, type ModelEntry, type Role, type Settings } from './config.ts';
 import type { OrcaAgent } from './orca.ts';
 import type { WorkerRow } from './store.ts';
+import { isFailedReason } from './result.ts';
 
 /** An unreported launched worker counts as running for this long after its launch. */
 export const STARTING_GRACE_MS = 10 * 60_000;
@@ -42,9 +43,12 @@ export function workerProvider(s: Settings, w: Pick<WorkerRow, 'provider' | 'age
   if (!w.agentKind || !w.model) return null;
   return entriesFor(s, w.agentKind, w.model)[0]?.provider ?? guessProvider(w.agentKind, w.model);
 }
-/** A launch counts against today's limit when the plugin launched it since 00:00 UTC and the launch did not fail. */
+/**
+ * A launch counts against today's limit when the plugin launched it since 00:00 UTC, the launch did not fail, and the worker
+ * did not finish without a result (provider_error, no_result: not a completed review, QA or development run).
+ */
 export const countsToday = (w: Pick<WorkerRow, 'source' | 'launchedAt' | 'closeReason'>, dayStart: number): boolean =>
-  w.source === 'launched' && w.launchedAt >= dayStart && w.closeReason !== 'launch_failed';
+  w.source === 'launched' && w.launchedAt >= dayStart && w.closeReason !== 'launch_failed' && !isFailedReason(w.closeReason);
 export const dayKey = (provider: string, role: Role): string => `${provider}:${role}`;
 
 /** Launches today per provider and role (key dayKey). */

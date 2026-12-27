@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.8.2",
+  "version": "0.9.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -19,7 +19,8 @@
     "database.namespace.migrate",
     "instance.settings.register",
     "ui.sidebar.register",
-    "ui.page.register"
+    "ui.page.register",
+    "events.subscribe"
   ],
   "entrypoints": {
     "worker": "./dist/worker.js",
@@ -212,7 +213,7 @@
     {
       "name": "orca_worker_read",
       "displayName": "Read an Orca worker result",
-      "description": "Read the latest result of a worker the plugin launched or watched (session id or terminal handle) and mark it collected.",
+      "description": "Read the latest result of a worker the plugin launched or watched (session id or terminal handle) and mark it collected. A worker that finished without a result (provider error such as OmniRoute HTTP 503, or nothing readable) is refused with that reason: relaunch it. With no transcript the worker's terminal screen is returned.",
       "parametersSchema": {
         "type": "object",
         "additionalProperties": false,

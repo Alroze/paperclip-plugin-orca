@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0
+
+- **A finished worker with no result fails instead of counting as done.** OpenCode (`omniroute/nvidia-free`) workers that hit OmniRoute's HTTP 503 "upstream concurrency capacity" ended `done` with nothing readable (`agent read`: `agent_no_transcript`; empty or progress-only last message), the plugin reported "Orca worker finished" and marked them collected, and agents relaunched reviews blindly. When a watch fires the plugin now reads each done worker's rendered terminal screen (`terminal read --screen`) and, when the last message is empty, its transcript. A screen ending with an `Error:` block fails the worker as `provider_error` (provider, capacity, rate limit, quota, 429/5xx) or `no_result`; no last message and no transcript is `no_result`. A failed worker: watch outcome and worker close reason `provider_error`/`no_result`, a "**Orca worker produced no result**" comment quoting the error with "relaunch (lane picker will choose) or wait", wake reason `orca_worker_no_result`, terminal closed (lane free), not counted toward daily limits. A CLI error reading the screen never fails a worker by itself.
+- `orca_worker_read` on a failed worker returns an error saying it produced no result; with no transcript and no last message it returns the terminal screen (chrome removed) instead of failing.
+- **Superseded worker records close.** A finished worker whose watch fired stayed open while a newer worker for the same task ran in the same worktree (its active watch blocked the auto close). Cleanup now closes it as `superseded` once a newer worker for the same task and role was launched after it fired. Existing stale rows close on the first poll.
+- **Verdict hand-off.** New `issue.updated` subscription: when a task on which the plugin ran a review, QA or security worker is marked done, the assignee of each task linked by the plugin's own launch records (the task of the `reviews` worker, the task named in `reviews` or judged, the verdict task's parent) gets a "**Verdict task done**" comment and a wake (`orca_verdict_task_done`). Skips closed or unassigned tasks and tasks assigned to the agent that closed the verdict task.
+- Migration 006: `worker.reviews_issue_id`. CLI: `screen(handle)`. **New capability: `events.subscribe`.**
+
 ## 0.8.2
 
 - `terminal list` now passes `--limit 10000`. Orca returns at most 200 terminals by default, so once more than 200 were open the plugin could not find a finished worker's terminal: the close only updated the record and the Orca session stayed open. The untracked-session sweep missed them for the same reason.

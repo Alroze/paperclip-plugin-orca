@@ -5,7 +5,8 @@ import type { Settings } from './config.ts';
 import { ROLES, entriesFor, guessProvider, providerOf, rolesOf, type Role, type Settings as Cfg } from './config.ts';
 import { allowedFor, checkLaunch, independenceCheck, needsNoSensitiveLine, NO_SENSITIVE_LINE, PURPOSES, ruleKey, unknownImplementerCheck, type Implementer, type Judged } from './policy.ts';
 import { autoPick, mainLaneAllowed, verdicts, type PickCtx } from './pick.ts';
-import { RESET_TEXT, dailyFull, dailyText, dailyUse, freeLane, inLane, isImpl, isRunning, launchesToday, makeRoom, occupancy, roleWord, utcDayStart } from './capacity.ts';
+import { RESET_TEXT, dailyFull, dailyText, dailyUse, freeLane, inLane, isImpl, isRunning, launchesToday, makeRoom, occupancy, roleWord, utcDayStart, workerRole } from './capacity.ts';
+import { RELAUNCH_TEXT, classify, failureHead, isChrome, isFailedReason, type Failure } from './result.ts';
 import { worktreePath, type OrcaAgent } from './orca.ts';
 import type { OrcaService, RunCtx, ToolOut, IssueInfo } from './service.ts';
 import type { WorkerRow, WorktreeRow } from './store.ts';
@@ -222,7 +223,9 @@ export class Ops {
     const full = needsNoSensitiveLine(s, agent, model) ? `${brief}\n\n${NO_SENSITIVE_LINE}` : brief;
     const w = blankWorker({ id: this.d.uuid(), companyId: run.companyId, issueId: t.issue.id, issueIdentifier: t.issue.identifier, agentId: run.agentId, runId: run.runId || null, source: 'launched',
       agentKind: agent, model, rule: ruleKey(rule), dataClass: data, worktree: tree.path, repo: repoName, launchedAt: now,
-      purpose, provider: rule.provider, reviewsWorkerId: reviewed?.id ?? null, lane });
+      purpose, provider: rule.provider, reviewsWorkerId: reviewed?.id ?? null, lane,
+      // The task whose work this worker judges, when it is another task: its assignee is woken when this task is done (handoff.ts).
+      reviewsIssueId: found?.judgedIssueId && found.judgedIssueId !== t.issue.id ? found.judgedIssueId : null });
     await this.d.store.insertWorker(w);
     let launched;
     try { launched = await cli.launch({ agent, model, worktree: tree.path, prompt: full }); }
@@ -294,7 +297,7 @@ export class Ops {
 
   /** Whoever implemented the work a reviewer, QA or security worker will judge. */
   private async implementers(s: Cfg, companyId: string, purpose: Role, ref: string, issue: IssueInfo, treePath: string):
-    Promise<{ implementers: Implementer[]; reviewed: WorkerRow | null; label: string; unknownModel?: string } | { error: string }> {
+    Promise<{ implementers: Implementer[]; reviewed: WorkerRow | null; label: string; unknownModel?: string; judgedIssueId?: string } | { error: string }> {
     const all = await this.d.store.listWorkers(companyId);
     const toImpl = (w: WorkerRow): Implementer | null => {
       if (!w.agentKind || !w.model) return null;
@@ -306,8 +309,8 @@ export class Ops {
       const w = await this.findWorker(companyId, ref, false);
       if (w) {
         const i = toImpl(w);
-        if (!i) return { implementers: [], reviewed: w, label: w.issueIdentifier, unknownModel: `worker ${w.sessionId ?? w.id}` };
-        return { implementers: [i], reviewed: w, label: w.issueIdentifier };
+        if (!i) return { implementers: [], reviewed: w, label: w.issueIdentifier, unknownModel: `worker ${w.sessionId ?? w.id}`, judgedIssueId: w.issueId };
+        return { implementers: [i], reviewed: w, label: w.issueIdentifier, judgedIssueId: w.issueId };
       }
       // A task: work done outside a plugin worker (for example in the agent's own run). Judge every implementer known on it;
       // with none known, the implementer is unknown and only the fallback reviewer may review it.
@@ -316,8 +319,8 @@ export class Ops {
       const direct = all.filter((x) => x.issueId === other.id && isImpl(x));
       const seen = new Map<string, Implementer>();
       for (const x of direct) { const i = toImpl(x); if (i) seen.set(`${i.agent}:${i.model}`, i); }
-      if (!seen.size) return { implementers: [], reviewed: null, label: other.identifier, unknownModel: `the work on ${other.identifier} (no implementing worker is known)` };
-      return { implementers: [...seen.values()], reviewed: null, label: other.identifier };
+      if (!seen.size) return { implementers: [], reviewed: null, label: other.identifier, unknownModel: `the work on ${other.identifier} (no implementing worker is known)`, judgedIssueId: other.id };
+      return { implementers: [...seen.values()], reviewed: null, label: other.identifier, judgedIssueId: other.id };
     }
     // QA and security judge the whole task: every implementing worker on it and on tasks sharing its worktree.
     let reviewed: WorkerRow | null = null;
@@ -337,7 +340,7 @@ export class Ops {
     const sharing = all.filter((w) => isImpl(w) && w.worktree && trees.has(w.worktree));
     const seen = new Map<string, Implementer>();
     for (const w of [...direct, ...sharing]) { const i = toImpl(w); if (i) seen.set(`${i.agent}:${i.model}`, i); }
-    return { implementers: [...seen.values()], reviewed, label };
+    return { implementers: [...seen.values()], reviewed, label, judgedIssueId: taskIds[0] };
   }
 
   async read(params: unknown, run: RunCtx): Promise<ToolOut> {
@@ -345,10 +348,21 @@ export class Ops {
     if (!ref) return fail('session is required.');
     const w = await this.findWorker(run.companyId, ref, false);
     if (!w) return fail('That session is not one the plugin launched or watched in your company.');
+    if (isFailedReason(w.closeReason)) {
+      return fail(`No result: the ${failureHead({ reason: w.closeReason as Failure['reason'] })} (closed as ${w.closeReason}; the bridge comment on ${w.issueIdentifier} quotes the error). ${RELAUNCH_TEXT}`);
+    }
     if (!w.sessionId) return fail('The worker has not reported to Orca yet, so it has no result. Try again after it has started.');
     const s = await this.d.settings(run.companyId);
+    const cli = this.d.cli(s);
     let text: string;
-    try { text = await this.d.cli(s).read(w.sessionId); } catch (e) { return fail(`Could not read the worker: ${err(e)}`); }
+    try { text = await cli.read(w.sessionId); }
+    catch (e) {
+      // No transcript (OpenCode) and no last message: the terminal screen is the only output left.
+      const screen = await this.screenOf(cli, w).catch(() => null);
+      const shown = screen?.filter((l) => !isChrome(l)).map((l) => l.trimEnd()).join('\n').trim();
+      if (!shown) return fail(`Could not read the worker: ${err(e)}. It left no readable result; treat it as failed and relaunch.`);
+      text = `[No transcript or final message; the worker's terminal screen follows. A screen that ends with an error is not a result.]\n${shown}`;
+    }
     await this.d.store.updateWorker(w.id, { collectedAt: this.d.now() });
     const cut = text.length > READ_LIMIT;
     return { content: `${cut ? text.slice(0, READ_LIMIT) + '\n[truncated]' : text}`, data: { sessionId: w.sessionId, task: w.issueIdentifier, collected: true, truncated: cut } };
@@ -419,6 +433,61 @@ export class Ops {
     } catch (e) {
       await this.d.store.releaseWorkerClose(w.id);
       return `Orca could not close it: ${err(e)}`;
+    }
+  }
+
+  /** The rendered terminal screen of a worker's session, or null (no session, no live terminal, CLI error). */
+  private async screenOf(cli: OrcaCli, w: WorkerRow): Promise<string[] | null> {
+    if (!w.sessionId) return null;
+    const a = (await cli.list()).find((x) => x.orcaSessionId === w.sessionId);
+    if (!a || a.kind === 'chat') return null;
+    const handle = await this.handleFor(cli, a, w);
+    return handle ? cli.screen(handle) : null;
+  }
+
+  /**
+   * Whether the finished workers of a watch left a result (result.ts). Reads each `done` worker's terminal screen and, when it
+   * has no last message, its transcript. Failed only when every done worker failed; a CLI error never makes a failure by itself.
+   */
+  async checkResult(rows: OrcaAgent[], s: Settings): Promise<Failure | null> {
+    const done = rows.filter((a) => a.state === 'done');
+    if (!done.length) return null;
+    const cli = this.d.cli(s);
+    let terms: TerminalRow[] | null = null;
+    const failures: Failure[] = [];
+    for (const a of done) {
+      let screen: string[] | null = null;
+      if (a.kind !== 'chat') {
+        try {
+          terms ??= await cli.terminals();
+          const [tab, leaf] = (a.paneKey ?? '').split(':');
+          const handle = tab && leaf ? terms.find((t) => t.tabId === tab && t.leafId === leaf)?.handle : undefined;
+          if (handle) screen = await cli.screen(handle);
+        } catch (e) { this.d.log.warn('terminal screen read failed; result judged without it', { session: a.orcaSessionId, error: err(e) }); }
+      }
+      let readable: string | null = null;
+      if (!(a.lastAssistantMessage ?? '').trim()) {
+        try { readable = await cli.read(a.orcaSessionId); } catch { readable = null; }
+      }
+      const f = classify(a.lastAssistantMessage, screen, readable);
+      if (!f) return null;
+      failures.push(f);
+    }
+    return failures.find((f) => f.reason === 'provider_error') ?? failures[0] ?? null;
+  }
+
+  /** A watch fired on workers that produced no result: close them (their lane frees) with the failure as close reason. */
+  async failWorkers(watchId: string, reason: string, rows: OrcaAgent[], s: Settings): Promise<void> {
+    const cli = this.d.cli(s);
+    for (const w of await this.d.store.listWorkers(undefined, { open: true })) {
+      if (w.watchId !== watchId) continue;
+      const a = w.sessionId ? rows.find((x) => x.orcaSessionId === w.sessionId) ?? null : null;
+      const r = await this.closeWorker(w, a, cli, reason);
+      if (r !== 'closed') {
+        // The terminal could not be closed: still close the record so the worker never counts as a result or holds a lane.
+        await this.d.store.finishWorkerClose(w.id, reason, this.d.now());
+        this.d.log.warn('failed worker: record closed, terminal left open', { task: w.issueIdentifier, session: w.sessionId, why: r });
+      }
     }
   }
 
@@ -692,6 +761,13 @@ export class Ops {
           // A launch Orca never started (no session was ever bound) holds nothing; drop it once it is clearly dead.
           if (!a && !w.sessionId && now - w.launchedAt >= NEVER_STARTED_MS) { await this.d.store.finishWorkerClose(w.id, 'never_started', now); continue; }
           if (a && w.missCount) await this.d.store.updateWorker(w.id, { missCount: 0 });
+          // Superseded: the worker finished and was reported, and the agent has since launched another worker for the same task and role.
+          // Its record would otherwise stay open while the newer worker's watch on the same worktree is active.
+          if (a && a.state !== 'working' && w.firedAt !== null && supersededBy(w, all)) {
+            if (s.autoCloseSessions) await this.closeWorker(w, a, this.d.cli(s), 'superseded');
+            else await this.d.store.finishWorkerClose(w.id, 'superseded', now);
+            continue;
+          }
           if (!a || !s.autoCloseSessions || a.state !== 'done' || w.firedAt === null) continue;
           if (active.some((x) => x.id === w.watchId || (x.issueId === w.issueId && (x.target === w.sessionId || x.target === w.worktree)))) continue;
           const waited = now - w.firedAt;
@@ -726,8 +802,16 @@ export interface SweepReport {
 }
 const brief = (a: OrcaAgent) => ({ session: a.orcaSessionId, title: a.title ?? null, worktree: worktreePath(a) });
 
+/** A newer launched worker for the same task and role, launched after this one's watch fired (the agent saw the result and moved on). */
+export function supersededBy(w: WorkerRow, all: WorkerRow[]): WorkerRow | null {
+  if (w.source !== 'launched' || w.firedAt === null) return null;
+  const role = workerRole(w);
+  return all.find((x) => x.id !== w.id && x.source === 'launched' && x.companyId === w.companyId && x.issueId === w.issueId
+    && workerRole(x) === role && x.launchedAt > w.firedAt! && x.closeReason !== 'launch_failed') ?? null;
+}
+
 export function blankWorker(o: Partial<WorkerRow> & Pick<WorkerRow, 'id' | 'companyId' | 'issueId' | 'issueIdentifier' | 'agentId' | 'source' | 'launchedAt'>): WorkerRow {
-  return { runId: null, agentKind: null, model: null, rule: null, dataClass: null, purpose: null, provider: null, reviewsWorkerId: null, lane: null, worktree: null, repo: null, terminalHandle: null, sessionId: null, watchId: null,
+  return { runId: null, agentKind: null, model: null, rule: null, dataClass: null, purpose: null, provider: null, reviewsWorkerId: null, reviewsIssueId: null, lane: null, worktree: null, repo: null, terminalHandle: null, sessionId: null, watchId: null,
     collectedAt: null, firedAt: null, missCount: 0, closingAt: null, closedAt: null, closeReason: null, ...o };
 }
 

@@ -8,8 +8,10 @@ import { Ops } from './ops.ts';
 import { UUID, inWorktree, type OrcaAgent } from './orca.ts';
 import type { Store, WatchRow } from './store.ts';
 import { wakeWaiters } from './waitlist.ts';
+import { RELAUNCH_TEXT, failureHead, type Failure } from './result.ts';
+import { handoffOnDone, type IssueEvent } from './handoff.ts';
 
-export interface IssueInfo { id: string; identifier: string; status: string; assigneeAgentId: string | null }
+export interface IssueInfo { id: string; identifier: string; status: string; assigneeAgentId: string | null; parentId?: string | null; title?: string | null }
 /**
  * The agent a background call acts for (the one that registered the watch or worker). Paperclip then lets the call
  * reach the tasks that agent can see, private ones included. Inside an agent's tool call the host always uses the
@@ -192,7 +194,7 @@ export class OrcaService {
           const decision = evaluate({ kind: w.kind, target: w.target, createdAtMs: w.createdAt, missCount: w.missCount, notWorkingCount: w.notWorkingCount }, agents, now, s);
           if (!decision) continue;
           if (decision.kind === 'keep') { await this.d.store.progress(w.id, decision.progress, now); continue; }
-          if (await this.finish(w, decision)) hits++;
+          if (await this.finish(w, decision, s)) hits++;
         } catch (e) {
           this.d.log.warn('watch check failed; retried next tick', { watchId: w.id, task: w.issueIdentifier, error: String(e instanceof Error ? e.message : e).slice(0, 200) });
         }
@@ -216,12 +218,24 @@ export class OrcaService {
     return { status: bad ? 'error' : 'ok', ...(bad ? { message: `orca agent list failed ${this.cliFailures} times in a row: ${this.lastCliError}` } : {}), details: { cliFailures: this.cliFailures } };
   }
 
-  private async finish(w: WatchRow, decision: Extract<Decision, { kind: 'hit' }>): Promise<boolean> {
+  /**
+   * A Paperclip issue event (issue.updated). When a task the plugin knows as a verdict task (it ran a review, QA or security
+   * worker) is marked done, the task whose work it judged is woken. See handoff.ts.
+   */
+  async onIssueEvent(e: IssueEvent): Promise<void> {
+    try { await handoffOnDone(this, e); }
+    catch (err) { this.d.log.warn('verdict hand-off failed', { issueId: e.issueId, error: String(err instanceof Error ? err.message : err).slice(0, 200) }); }
+  }
+
+  private async finish(w: WatchRow, decision: Extract<Decision, { kind: 'hit' }>, s?: Settings): Promise<boolean> {
     const { store, issues } = this.d;
     const now = this.d.now();
     // A transient lookup error throws here and the watch is retried next tick.
     const target = await this.rowIssue(w);
     const issue = target?.issue ?? null;
+    // A finished worker with nothing readable, or whose terminal ends with a provider error, failed: it is not a result.
+    const failure = decision.outcome === 'finished' && s && issue && !CLOSED.has(issue.status) ? await this.ops.checkResult(decision.rows, s) : null;
+    if (failure) return this.fail(w, decision, failure, s!, target!);
     if (!issue || CLOSED.has(issue.status)) {
       if (await store.close(w.id, 'finished', issue ? `issue_${issue.status}` : 'issue_not_visible', now, decision.progress.lastState)) {
         if (issue) this.d.log.info('watch closed quietly', { watchId: w.id, task: w.issueIdentifier, reason: issue.status });
@@ -249,6 +263,40 @@ export class OrcaService {
       this.d.log.warn('comment posted but the wake-up failed', { watchId: w.id, task: w.issueIdentifier, error: String(e instanceof Error ? e.message : e).slice(0, 200) });
     }
     return true;
+  }
+
+  /** Closes the watch as failed, tells the assignee, closes the worker (freeing its lane) and wakes the assignee. */
+  private async fail(w: WatchRow, decision: Extract<Decision, { kind: 'hit' }>, f: Failure, s: Settings, target: { issue: IssueInfo; acting?: ActingAgent }): Promise<boolean> {
+    const { store, issues } = this.d;
+    const now = this.d.now();
+    if (!(await store.close(w.id, 'finished', f.reason, now, decision.progress.lastState))) return false;
+    try {
+      await issues.comment(target.issue.id, this.failBody(w, decision, f, now), w.companyId, target.acting);
+    } catch (e) {
+      await store.reopen(w.id);
+      throw e;
+    }
+    try { await this.ops.failWorkers(w.id, f.reason, decision.rows, s); }
+    catch (e) { this.d.log.warn('closing the failed worker failed; cleanup retries it', { watchId: w.id, task: w.issueIdentifier, error: String(e instanceof Error ? e.message : e).slice(0, 200) }); }
+    try {
+      const r = await issues.wake(target.issue.id, w.companyId, { reason: 'orca_worker_no_result', idempotencyKey: `orca-watch:${w.id}:${f.reason}`, ...target.acting });
+      this.d.log.info('watch fired: worker produced no result', { watchId: w.id, task: w.issueIdentifier, reason: f.reason, wakeQueued: r.queued });
+    } catch (e) {
+      this.d.log.warn('comment posted but the wake-up failed', { watchId: w.id, task: w.issueIdentifier, error: String(e instanceof Error ? e.message : e).slice(0, 200) });
+    }
+    return true;
+  }
+
+  private failBody(w: WatchRow, d: Extract<Decision, { kind: 'hit' }>, f: Failure, now: number): string {
+    const lines = d.rows.map((a) => `- \`${a.agent ?? '?'}\` session \`${a.orcaSessionId}\` in \`${a.workspace ?? '?'}\`: **${a.state}**, but the ${failureHead(f)}.`);
+    return [
+      `**Orca worker produced no result** (automated Orca bridge, ${new Date(now).toISOString().slice(0, 16).replace('T', ' ')} UTC)`,
+      ...lines,
+      f.reason === 'provider_error' ? `- The worker's terminal ends with: "${excerpt(f.detail)}"` : `- ${f.detail}`,
+      w.kind === 'worktree' ? `- Worktree watched: \`${w.target}\`` : null,
+      `- Was to verify: ${w.verify}`,
+      RELAUNCH_TEXT,
+    ].filter(Boolean).join('\n');
   }
 
   private body(w: WatchRow, d: Extract<Decision, { kind: 'hit' }>, now: number): string {

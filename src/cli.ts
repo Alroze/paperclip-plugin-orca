@@ -8,6 +8,7 @@
 //   agent launch --agent --model --surface terminal --environment local --worktree path:<p> --prompt   result.launch.outcome.handle
 //   agent read <session> --limit        result.entries[] {kind:'message', role, text}
 //   agent show <session>                result.places[0].lastAssistantMessage (OpenCode has no transcript)
+//   terminal read --terminal <h> --screen --limit   result.terminal.tail[] (the rendered screen; where OpenCode shows provider errors)
 //   orchestration send --to <handle> --type dispatch      (terminal agents)   agent send <session> <text> (chats)
 //   terminal close --terminal <handle> --tab
 //   worktree rm --worktree path:<p>     (never --force, never --delete-branch)
@@ -30,6 +31,8 @@ export interface OrcaCli {
   launch(o: { agent: string; model: string; worktree: string; prompt: string }): Promise<LaunchResult>;
   /** The worker's latest result text, bounded by the caller. */
   read(session: string): Promise<string>;
+  /** The rendered screen of a terminal (last `limit` rows), escape sequences stripped. */
+  screen(handle: string, limit?: number): Promise<string[]>;
   /** Follow-up work for a worker: by terminal handle (terminal agents) or session id (chats). */
   send(o: { handle: string | null; session: string | null; subject: string; text: string }): Promise<void>;
   closeTerminal(handle: string): Promise<void>;
@@ -89,6 +92,11 @@ export function makeCli(s: Settings, exec: Exec = realExec): OrcaCli {
       const last = str(place?.lastAssistantMessage);
       if (!last) throw new Error('the worker has no readable result yet');
       return last;
+    },
+    async screen(handle, limit = 80) {
+      const r = await json(['terminal', 'read', '--terminal', handle, '--screen', '--limit', String(limit)], 'terminal read');
+      const t = (r.terminal as Record<string, unknown> | undefined) ?? {};
+      return Array.isArray(t.tail) ? t.tail.map((l) => String(l)) : [];
     },
     async send(o) {
       if (o.handle) await json(['orchestration', 'send', '--to', o.handle, '--type', 'dispatch', '--subject', o.subject, '--body', o.text], 'orchestration send');

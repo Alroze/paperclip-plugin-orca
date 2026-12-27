@@ -114,7 +114,8 @@ export interface Harness {
   /** Agents Paperclip refuses as acting agents (terminated). */
   goneAgents: Set<string>;
   fail: { comment: boolean; wake: boolean; get: boolean; launch: boolean; close: boolean; rm: boolean; create: boolean }; cliCalls: { n: number };
-  orca: { worktrees: OrcaWorktree[]; terminals: TerminalRow[]; launched: Record<string, string>[]; closed: string[]; removed: string[]; sent: Record<string, unknown>[]; created: Record<string, string>[]; readText: string };
+  orca: { worktrees: OrcaWorktree[]; terminals: TerminalRow[]; launched: Record<string, string>[]; closed: string[]; removed: string[]; sent: Record<string, unknown>[]; created: Record<string, string>[]; readText: string | Error;
+    /** Rendered terminal screens by handle (missing = empty screen). */ screens: Record<string, string[] | Error> };
   git: { dirty: Set<string>; merged: Map<string, boolean>; error: Set<string>; gone: Set<string> }; logs: { level: string; m: string }[]; settings: Settings;
 }
 
@@ -135,7 +136,7 @@ export function harness(over: Partial<Settings> = {}): Harness {
     return i.assigneeAgentId !== o.actingAgentId;
   };
   const fail = { comment: false, wake: false, get: false, launch: false, close: false, rm: false, create: false };
-  const orca: Harness['orca'] = { worktrees: [REPO_WT], terminals: [{ handle: 'term_1', tabId: 'tab', leafId: 'leaf', worktreePath: WORKTREE }], launched: [], closed: [], removed: [], sent: [], created: [], readText: 'Result: done.' };
+  const orca: Harness['orca'] = { worktrees: [REPO_WT], terminals: [{ handle: 'term_1', tabId: 'tab', leafId: 'leaf', worktreePath: WORKTREE }], launched: [], closed: [], removed: [], sent: [], created: [], readText: 'Result: done.', screens: {} };
   const git: Harness['git'] = { dirty: new Set(), merged: new Map(), error: new Set(), gone: new Set() };
   const cliCalls = { n: 0 };
   const logs: Harness['logs'] = [];
@@ -177,7 +178,8 @@ export function harness(over: Partial<Settings> = {}): Harness {
         repos: async () => [{ id: 'repo1', displayName: 'paperclip' }],
         worktreeCreate: async (o) => { if (fail.create) throw new Error('create refused'); orca.created.push(o); return { path: `/wt/${o.name}` }; },
         launch: async (o) => { if (fail.launch) throw new Error('launch refused'); orca.launched.push(o); return { handle: 'term_new', operationId: 'op1', kind: 'terminal' }; },
-        read: async () => orca.readText,
+        read: async () => { if (orca.readText instanceof Error) throw orca.readText; return orca.readText; },
+        screen: async (hd) => { const x = orca.screens[hd]; if (x instanceof Error) throw x; return x ?? []; },
         send: async (o) => { orca.sent.push(o as never); },
         closeTerminal: async (hd) => { if (fail.close) throw new Error('close refused'); orca.closed.push(hd); },
         worktreeRemove: async (p) => { if (fail.rm) throw new Error('rm refused'); orca.removed.push(p); },
