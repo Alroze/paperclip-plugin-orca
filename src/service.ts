@@ -9,9 +9,9 @@ import { UUID, inWorktree, type OrcaAgent } from './orca.ts';
 import type { Store, WatchRow } from './store.ts';
 import { wakeWaiters } from './waitlist.ts';
 import { RELAUNCH_TEXT, failureHead, type Failure } from './result.ts';
-import { handoffOnDone, type IssueEvent } from './handoff.ts';
+import { pollHandoffs } from './handoff.ts';
 
-export interface IssueInfo { id: string; identifier: string; status: string; assigneeAgentId: string | null; parentId?: string | null; title?: string | null }
+export interface IssueInfo { id: string; identifier: string; status: string; assigneeAgentId: string | null; parentId?: string | null; title?: string | null; /** Epoch ms the task was marked done, when known. */ completedAt?: number | null }
 /**
  * The agent a background call acts for (the one that registered the watch or worker). Paperclip then lets the call
  * reach the tasks that agent can see, private ones included. Inside an agent's tool call the host always uses the
@@ -167,6 +167,9 @@ export class OrcaService {
     if (this.polling) return { checked: 0, hits: 0, cliOk: true };
     this.polling = true;
     try {
+      // Verdict hand-off (handoff.ts): needs no Orca CLI, so it runs even when nothing else is tracked.
+      try { await pollHandoffs(this); }
+      catch (e) { this.d.log.warn('verdict hand-off check failed; retried next tick', { error: String(e instanceof Error ? e.message : e).slice(0, 200) }); }
       const watches = await this.d.store.listActive();
       const workers = await this.d.store.listWorkers(undefined, { open: true });
       const trees = await this.d.store.listWorktrees(undefined, { open: true });
@@ -216,15 +219,6 @@ export class OrcaService {
   health(s: Pick<Settings, 'cliFailureAlertAfter'>): { status: 'ok' | 'error'; message?: string; details: Record<string, unknown> } {
     const bad = this.cliFailures >= s.cliFailureAlertAfter;
     return { status: bad ? 'error' : 'ok', ...(bad ? { message: `orca agent list failed ${this.cliFailures} times in a row: ${this.lastCliError}` } : {}), details: { cliFailures: this.cliFailures } };
-  }
-
-  /**
-   * A Paperclip issue event (issue.updated). When a task the plugin knows as a verdict task (it ran a review, QA or security
-   * worker) is marked done, the task whose work it judged is woken. See handoff.ts.
-   */
-  async onIssueEvent(e: IssueEvent): Promise<void> {
-    try { await handoffOnDone(this, e); }
-    catch (err) { this.d.log.warn('verdict hand-off failed', { issueId: e.issueId, error: String(err instanceof Error ? err.message : err).slice(0, 200) }); }
   }
 
   private async finish(w: WatchRow, decision: Extract<Decision, { kind: 'hit' }>, s?: Settings): Promise<boolean> {

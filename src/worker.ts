@@ -10,7 +10,6 @@ import { NS } from './namespace.ts';
 import { withActingAgent } from './acting.ts';
 import { inBackground, withScopeRetry } from './scope-retry.ts';
 import { OrcaService, type ActingAgent, type Deps } from './service.ts';
-import { issueEventOf } from './handoff.ts';
 import { PgStore } from './store.ts';
 import manifest from '../manifest.json' with { type: 'json' };
 
@@ -33,7 +32,8 @@ export function depsFor(raw: PluginContext): Deps {
     issues: {
       get: async (id, companyId, o) => {
         const i = await withActingAgent(o, (acting) => issues.get(id, companyId, acting));
-        return i ? { id: i.id, identifier: i.identifier ?? id, status: i.status, assigneeAgentId: i.assigneeAgentId ?? null, parentId: i.parentId ?? null, title: i.title ?? null } : null;
+        return i ? { id: i.id, identifier: i.identifier ?? id, status: i.status, assigneeAgentId: i.assigneeAgentId ?? null, parentId: i.parentId ?? null, title: i.title ?? null,
+          completedAt: i.completedAt ? new Date(i.completedAt).getTime() : null } : null;
       },
       comment: async (issueId, body, companyId, o) => {
         await withActingAgent(o, (acting) => issues.createComment(issueId, body, companyId, acting));
@@ -95,12 +95,6 @@ export function register(ctx: PluginContext, svc: OrcaService): void {
     return lanesHistory(svc, p.companyId, isRange(p.range) ? p.range : '24h');
   });
   ctx.jobs.register('poll', () => inBackground(async () => { await svc.poll(); }));
-  // Verdict hand-off: a verdict task marked done wakes the task it judged. Event delivery carries no agent, so it runs as
-  // background work (acting for the waiting task's assignee, scope refusals retried).
-  ctx.events.on('issue.updated', (event) => inBackground(async () => {
-    const e = issueEventOf(event);
-    if (e && e.to === 'done') await svc.onIssueEvent(e);
-  }));
 }
 
 const plugin = definePlugin({

@@ -811,7 +811,7 @@ export function supersededBy(w: WorkerRow, all: WorkerRow[]): WorkerRow | null {
 }
 
 export function blankWorker(o: Partial<WorkerRow> & Pick<WorkerRow, 'id' | 'companyId' | 'issueId' | 'issueIdentifier' | 'agentId' | 'source' | 'launchedAt'>): WorkerRow {
-  return { runId: null, agentKind: null, model: null, rule: null, dataClass: null, purpose: null, provider: null, reviewsWorkerId: null, reviewsIssueId: null, lane: null, worktree: null, repo: null, terminalHandle: null, sessionId: null, watchId: null,
+  return { runId: null, agentKind: null, model: null, rule: null, dataClass: null, purpose: null, provider: null, reviewsWorkerId: null, reviewsIssueId: null, handoffAt: null, lane: null, worktree: null, repo: null, terminalHandle: null, sessionId: null, watchId: null,
     collectedAt: null, firedAt: null, missCount: 0, closingAt: null, closedAt: null, closeReason: null, ...o };
 }
 

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { AGENT, COMPANY, ISSUE, OTHER_AGENT, RUN, SESSION, WORKTREE, harness, worker, type Harness } from './fakes.ts';
 import { blankWorker } from '../src/ops.ts';
 import { launchesToday } from '../src/capacity.ts';
-import { handoffOnDone, issueEventOf } from '../src/handoff.ts';
 import { capacityScreen, okScreen } from './fixtures/screens.ts';
 
 const launchArgs = (over: Record<string, unknown> = {}) => ({
@@ -126,72 +125,112 @@ describe('stale worker records', () => {
   });
 });
 
-describe('verdict hand-off', () => {
+describe('verdict hand-off (minute job)', () => {
   const WAITING = 'cccccccc-0000-4000-8000-000000000896';
   const VERDICT = 'cccccccc-0000-4000-8000-000000001111';
   const QA_AGENT = OTHER_AGENT;
-  const event = (over: Record<string, unknown> = {}) => issueEventOf({
-    eventType: 'issue.updated', eventId: 'ev-1', companyId: COMPANY, entityId: VERDICT, entityType: 'issue', actorType: 'agent', actorId: QA_AGENT,
-    payload: { status: 'done', changes: { status: { from: 'in_review', to: 'done' }, statusVersion: { from: 2, to: 3 } } }, ...over,
-  })!;
-  function setup(o: { linkByWorker?: boolean; linkByIssue?: boolean; parent?: boolean } = {}) {
+  function setup(o: { linkByWorker?: boolean; linkByIssue?: boolean; parent?: boolean; doneAgoMs?: number | null; status?: string } = {}) {
     const h = harness();
+    const doneAt = o.doneAgoMs === null ? null : h.clock.t - (o.doneAgoMs ?? 120_000);
     h.issues.set(WAITING, { id: WAITING, identifier: 'ALR-896', status: 'in_review', assigneeAgentId: AGENT });
-    h.issues.set(VERDICT, { id: VERDICT, identifier: 'ALR-1111', status: 'done', assigneeAgentId: QA_AGENT, title: 'QA verdict for PR 994', parentId: o.parent ? WAITING : 'cccccccc-0000-4000-8000-000000000157' });
-    const impl = blankWorker({ id: 'impl-1', companyId: COMPANY, issueId: WAITING, issueIdentifier: 'ALR-896', agentId: AGENT, source: 'launched', purpose: 'implement', agentKind: 'codex', model: 'codex-smart', sessionId: 'd2199db0-0000-4000-8000-000000000001', launchedAt: h.clock.t - 7_200_000 });
+    h.issues.set(VERDICT, { id: VERDICT, identifier: 'ALR-1111', status: o.status ?? 'done', assigneeAgentId: QA_AGENT, title: 'QA verdict for PR 994', completedAt: doneAt,
+      parentId: o.parent ? WAITING : 'cccccccc-0000-4000-8000-000000000157' });
+    const impl = blankWorker({ id: 'impl-1', companyId: COMPANY, issueId: WAITING, issueIdentifier: 'ALR-896', agentId: AGENT, source: 'launched', purpose: 'implement', agentKind: 'codex', model: 'codex-smart', sessionId: 'd2199db0-0000-4000-8000-000000000001', launchedAt: h.clock.t - 7_200_000, closedAt: h.clock.t - 7_000_000 });
     h.store.workers.push(impl);
     h.store.workers.push(blankWorker({ id: 'qa-1', companyId: COMPANY, issueId: VERDICT, issueIdentifier: 'ALR-1111', agentId: QA_AGENT, source: 'launched', purpose: 'qa', agentKind: 'opencode', model: 'omniroute/nvidia-free',
       reviewsWorkerId: o.linkByWorker === false ? null : impl.id, reviewsIssueId: o.linkByIssue ? WAITING : null, launchedAt: h.clock.t - 3_600_000, closedAt: h.clock.t - 600_000, closeReason: 'auto_collected' }));
+    h.agents.list = [];
     return h;
   }
-  test('the event is read from the activity payload', () => {
-    const e = event();
-    assert.deepEqual({ ...e }, { companyId: COMPANY, issueId: VERDICT, from: 'in_review', to: 'done', actorType: 'agent', actorId: QA_AGENT, key: 'v3' });
-    assert.equal(issueEventOf({ eventType: 'issue.updated', eventId: 'x', companyId: COMPANY, entityId: VERDICT, entityType: 'issue', payload: { changes: { title: { from: 'a', to: 'b' } } } }), null);
-    assert.equal(issueEventOf({ eventType: 'issue.created', eventId: 'x', companyId: COMPANY, entityId: VERDICT, entityType: 'issue', payload: {} }), null);
-  });
-  test('a QA verdict task marked done wakes the task whose worker it judged (ALR-1111 -> ALR-896)', async () => {
+  const qa = (h: Harness) => h.store.workers.find((w) => w.id === 'qa-1')!;
+  test('a QA verdict task marked done wakes the task whose worker it judged (ALR-1111 -> ALR-896), once', async () => {
     const h = setup();
-    const r = await handoffOnDone(h.svc, event());
-    assert.deepEqual(r.woken, ['ALR-896']);
+    await tick(h);
     assert.equal(h.wakes.length, 1);
     assert.equal(h.wakes[0]!.issueId, WAITING);
     assert.equal(h.wakes[0]!.reason, 'orca_verdict_task_done');
     assert.equal(h.wakes[0]!.actingAgentId, AGENT, 'acts for the waiting task\'s assignee');
-    assert.equal(h.wakes[0]!.key, `orca-handoff:${VERDICT}:${WAITING}:v3`);
+    assert.match(h.wakes[0]!.key, new RegExp(`^orca-handoff:${VERDICT}:${WAITING}:\\d+$`));
     const c = h.comments.find((x) => x.issueId === WAITING)!;
     assert.match(c.body, /\*\*Verdict task done\*\*/);
-    assert.match(c.body, /\[ALR-1111\]\(\/ALR\/issues\/ALR-1111\) "QA verdict for PR 994" was marked done by its assignee; its QA worker judged worker `d2199db0/);
-    // A redelivered event changes nothing.
-    await handoffOnDone(h.svc, event());
+    assert.match(c.body, /\[ALR-1111\]\(\/ALR\/issues\/ALR-1111\) "QA verdict for PR 994" was marked done; its QA worker judged worker `d2199db0/);
+    assert.notEqual(qa(h).handoffAt, null, 'marked handled');
+    await tick(h, 3);
+    assert.equal(h.wakes.length, 1, 'fires once');
+  });
+  test('waits while the verdict task is open, then fires when it is done', async () => {
+    const h = setup({ status: 'in_review', doneAgoMs: null });
+    await tick(h, 2);
+    assert.equal(h.wakes.length, 0);
+    assert.equal(qa(h).handoffAt, null);
+    Object.assign(h.issues.get(VERDICT)!, { status: 'done', completedAt: h.clock.t });
+    await tick(h);
     assert.equal(h.wakes.length, 1);
   });
   test('links through the recorded judged task, and through the parent', async () => {
     const h = setup({ linkByWorker: false, linkByIssue: true });
-    assert.deepEqual((await handoffOnDone(h.svc, event({ eventId: 'ev-2', payload: { changes: { status: { from: 'todo', to: 'done' } } } }))).woken, ['ALR-896']);
-    const p = setup({ linkByWorker: false, parent: true });
-    assert.deepEqual((await handoffOnDone(p.svc, event())).woken, ['ALR-896']);
+    await tick(h);
+    assert.deepEqual(h.wakes.map((w) => w.issueId), [WAITING]);
+    // Parent: woken with a dedicated verdict task (it judged another task), not for a task that only reviewed its own work.
+    const PARENT = 'cccccccc-0000-4000-8000-000000000157';
+    const p = setup({ linkByIssue: true });
+    p.issues.set(PARENT, { id: PARENT, identifier: 'ALR-157', status: 'in_progress', assigneeAgentId: 'aaaaaaaa-0000-4000-8000-000000000003' });
+    await tick(p);
+    assert.deepEqual(p.wakes.map((w) => w.issueId).sort(), [PARENT, WAITING].sort());
+    const own = setup({ linkByWorker: false, parent: true });
+    await tick(own);
+    assert.deepEqual(own.wakes, [], 'self-review on an ordinary task does not wake its parent');
   });
-  test('no recorded link, no verdict worker, not done, or nothing to wake: nobody is woken', async () => {
+  test('no recorded link, stale or cancelled verdict, closed target, self-close: nobody is woken (and the worker is marked)', async () => {
     const none = setup({ linkByWorker: false });
-    assert.deepEqual((await handoffOnDone(none.svc, event())).woken, [], 'a sibling with no recorded link is not guessed');
-    const h = setup();
-    h.store.workers = h.store.workers.filter((w) => w.purpose !== 'qa');
-    assert.deepEqual((await handoffOnDone(h.svc, event())).woken, [], 'not a verdict task');
-    const h2 = setup();
-    assert.deepEqual((await handoffOnDone(h2.svc, { ...event(), to: 'in_review' })).woken, []);
-    const h3 = setup();
-    h3.issues.get(WAITING)!.status = 'done';
-    assert.deepEqual((await handoffOnDone(h3.svc, event())).woken, [], 'waiting task already closed');
-    const h4 = setup();
-    assert.deepEqual((await handoffOnDone(h4.svc, { ...event(), actorId: AGENT })).woken, [], 'the waiting assignee closed it itself');
-    assert.equal(h4.wakes.length + h3.wakes.length + h2.wakes.length + h.wakes.length + none.wakes.length, 0);
+    await tick(none);
+    assert.equal(none.wakes.length, 0, 'a sibling with no recorded link is not guessed');
+    assert.notEqual(qa(none).handoffAt, null);
+    const stale = setup({ doneAgoMs: 3 * 3_600_000 });
+    await tick(stale);
+    assert.equal(stale.wakes.length, 0, 'done before the check could see it (e.g. before deploy)');
+    assert.notEqual(qa(stale).handoffAt, null);
+    const cancelled = setup({ status: 'cancelled' });
+    await tick(cancelled);
+    assert.equal(cancelled.wakes.length, 0);
+    const closed = setup();
+    closed.issues.get(WAITING)!.status = 'done';
+    await tick(closed);
+    assert.equal(closed.wakes.length, 0);
+    const self = setup();
+    self.issues.get(WAITING)!.assigneeAgentId = QA_AGENT;
+    await tick(self);
+    assert.equal(self.wakes.length, 0, 'the verdict task\'s own assignee owns the waiting task');
   });
-  test('a failed wake is retried by a redelivered event', async () => {
+  test('a failed wake is retried next tick; old workers are not checked', async () => {
     const h = setup();
     h.fail.wake = true;
-    assert.deepEqual((await handoffOnDone(h.svc, event({ eventId: 'ev-3' }))).woken, []);
+    await tick(h);
+    assert.equal(qa(h).handoffAt, null, 'not marked after a failure');
     h.fail.wake = false;
-    assert.deepEqual((await handoffOnDone(h.svc, event({ eventId: 'ev-3' }))).woken, ['ALR-896']);
+    await tick(h);
+    assert.equal(h.wakes.filter((w) => w.key.startsWith('orca-handoff')).length, 1);
+    assert.notEqual(qa(h).handoffAt, null);
+    const old = setup();
+    qa(old).launchedAt = old.clock.t - 8 * 24 * 3_600_000;
+    await tick(old);
+    assert.equal(old.wakes.length, 0);
+  });
+  test('reads at most 25 verdict tasks a tick, least recently checked first', async () => {
+    const h = harness();
+    h.agents.list = [];
+    for (let i = 0; i < 30; i++) {
+      const id = `cccccccc-0000-4000-8000-${String(5000 + i).padStart(12, '0')}`;
+      h.issues.set(id, { id, identifier: `ALR-${5000 + i}`, status: 'in_review', assigneeAgentId: QA_AGENT });
+      h.store.workers.push(blankWorker({ id: `qa-${i}`, companyId: COMPANY, issueId: id, issueIdentifier: `ALR-${5000 + i}`, agentId: QA_AGENT, source: 'launched', purpose: 'qa', launchedAt: h.clock.t - 1000 * (30 - i), closedAt: h.clock.t }));
+    }
+    const reads = () => new Set(h.gets.filter((g) => g.ref.startsWith('cccccccc-0000-4000-8000-0000000050')).map((g) => g.ref));
+    await tick(h);
+    assert.equal(reads().size, 25);
+    h.gets.length = 0;
+    await tick(h);
+    const second = reads();
+    assert.equal(second.size, 25);
+    for (let i = 25; i < 30; i++) assert.ok(second.has(`cccccccc-0000-4000-8000-${String(5000 + i).padStart(12, '0')}`), 'the ones skipped last tick come first');
   });
 });

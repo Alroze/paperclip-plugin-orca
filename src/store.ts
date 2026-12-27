@@ -88,13 +88,15 @@ export interface WorkerRow {
   purpose: string | null; provider: string | null; reviewsWorkerId: string | null;
   /** The task whose work this (review, QA or security) worker judges, when it is not the worker's own task (0.9.0). */
   reviewsIssueId: string | null;
+  /** When the verdict hand-off for this (review, QA or security) worker's task was done or ruled out; null = still to check (0.9.0). */
+  handoffAt: number | null;
   /** Role lane number it was launched in (lanes set); null otherwise. */
   lane: number | null;
   worktree: string | null; repo: string | null; terminalHandle: string | null; sessionId: string | null; watchId: string | null;
   launchedAt: number; collectedAt: number | null; firedAt: number | null; missCount: number;
   closingAt: number | null; closedAt: number | null; closeReason: string | null;
 }
-export type WorkerPatch = Partial<Pick<WorkerRow, 'worktree' | 'repo' | 'terminalHandle' | 'sessionId' | 'watchId' | 'launchedAt' | 'collectedAt' | 'firedAt' | 'missCount' | 'closedAt' | 'closeReason' | 'agentId' | 'runId' | 'agentKind' | 'model' | 'repo'>>;
+export type WorkerPatch = Partial<Pick<WorkerRow, 'worktree' | 'repo' | 'terminalHandle' | 'sessionId' | 'watchId' | 'launchedAt' | 'collectedAt' | 'firedAt' | 'missCount' | 'closedAt' | 'closeReason' | 'agentId' | 'runId' | 'agentKind' | 'model' | 'repo' | 'handoffAt'>>;
 
 export interface WorkerQuery { open?: boolean; issueId?: string; launchedSince?: number; activeSince?: number }
 
@@ -118,9 +120,9 @@ export function fromRow(r: Record<string, unknown>): WatchRow {
 const WORKER_COLS: Record<keyof WorkerPatch, string> = {
   worktree: 'worktree', repo: 'repo', terminalHandle: 'terminal_handle', sessionId: 'session_id', watchId: 'watch_id', launchedAt: 'launched_at',
   collectedAt: 'collected_at', firedAt: 'fired_at', missCount: 'miss_count', closedAt: 'closed_at', closeReason: 'close_reason', agentId: 'agent_id',
-  runId: 'run_id', agentKind: 'agent_kind', model: 'model',
+  runId: 'run_id', agentKind: 'agent_kind', model: 'model', handoffAt: 'handoff_at',
 };
-const TS_COLS = new Set(['launched_at', 'collected_at', 'fired_at', 'closed_at']);
+const TS_COLS = new Set(['launched_at', 'collected_at', 'fired_at', 'closed_at', 'handoff_at']);
 
 export function workerFromRow(r: Record<string, unknown>): WorkerRow {
   const t = (k: string) => (r[k] === null || r[k] === undefined ? null : String(r[k]));
@@ -130,6 +132,7 @@ export function workerFromRow(r: Record<string, unknown>): WorkerRow {
     lane: r.lane === null || r.lane === undefined ? null : Number(r.lane), worktree: t('worktree'), repo: t('repo'),
     terminalHandle: t('terminal_handle'), sessionId: t('session_id'), watchId: t('watch_id'), launchedAt: ms(r.launched_at) ?? 0, collectedAt: ms(r.collected_at), firedAt: ms(r.fired_at),
     missCount: Number(r.miss_count), closingAt: ms(r.closing_at), closedAt: ms(r.closed_at), closeReason: t('close_reason'),
+    handoffAt: ms(r.handoff_at),
   };
 }
 export function worktreeFromRow(r: Record<string, unknown>): WorktreeRow {
