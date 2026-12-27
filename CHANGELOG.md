@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.2
+
+- `terminal list` now passes `--limit 10000`. Orca returns at most 200 terminals by default, so once more than 200 were open the plugin could not find a finished worker's terminal: the close only updated the record and the Orca session stayed open. The untracked-session sweep missed them for the same reason.
+- A close that finds no live terminal now logs a warning.
+
 ## 0.8.1
 
 - Cleanup closes a launch that never got an Orca session (no session bound 2 hours after launch) as `never_started`, without an Orca close call. Such rows held no lane but stayed open forever and inflated the lane history.

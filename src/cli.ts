@@ -52,7 +52,8 @@ export function makeCli(s: Settings, exec: Exec = realExec): OrcaCli {
   return {
     list: async () => parseAgentList(await run(['agent', 'list', '--json'])),
     async terminals() {
-      const r = await json(['terminal', 'list'], 'terminal list');
+      // Orca returns at most 200 rows by default (truncated: true); a missed row means a worker terminal is never found or closed.
+      const r = await json(['terminal', 'list', '--limit', '10000'], 'terminal list');
       return ((r.terminals as Record<string, unknown>[]) ?? []).map((t) => ({ handle: String(t.handle), tabId: str(t.tabId), leafId: str(t.leafId), worktreePath: str(t.worktreePath) }));
     },
     async worktrees() {

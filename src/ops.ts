@@ -411,6 +411,7 @@ export class Ops {
       if (a) {
         const handle = await this.handleFor(cli, a, w);
         if (handle) await cli.closeTerminal(handle);
+        else this.d.log.warn('no live terminal found for the worker; only the record is closed', { task: w.issueIdentifier, session: w.sessionId });
       }
       await this.d.store.finishWorkerClose(w.id, reason, this.d.now());
       this.d.log.info('worker session closed', { task: w.issueIdentifier, session: w.sessionId, reason });

@@ -28,6 +28,7 @@ test('commands and result fields each tool depends on', async () => {
   assert.deepEqual(calls[1], ['agent', 'launch', '--agent', 'claude', '--model', 'claude-sonnet-5-6', '--surface', 'terminal', '--environment', 'local', '--worktree', 'path:/wt/x', '--prompt', 'hi', '--json']);
   assert.equal(await cli.read('s1'), 'two');
   assert.equal((await cli.terminals())[0]!.handle, 'term_1');
+  assert.deepEqual(calls.at(-1), ['terminal', 'list', '--limit', '10000', '--json'], 'past Orca\'s 200-row default');
   assert.equal((await cli.worktrees())[0]!.displayName, 'x');
   await cli.closeTerminal('term_1');
   assert.deepEqual(calls.at(-1), ['terminal', 'close', '--terminal', 'term_1', '--tab', '--json']);
