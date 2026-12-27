@@ -2,7 +2,7 @@ import { DEFAULTS, type Settings } from '../src/config.ts';
 import type { Progress } from '../src/detect.ts';
 import type { OrcaAgent } from '../src/orca.ts';
 import { OrcaService, type Deps, type IssueInfo, type RunCtx } from '../src/service.ts';
-import type { NewWatch, Store, WatchRow, WorkerPatch, WorkerQuery, WorkerRow, WorktreeRow } from '../src/store.ts';
+import type { NewWaiter, NewWatch, Store, WaiterRow, WatchRow, WorkerPatch, WorkerQuery, WorkerRow, WorktreeRow } from '../src/store.ts';
 import type { OrcaCli, TerminalRow, WorktreeRow as OrcaWorktree } from '../src/cli.ts';
 import type { Git } from '../src/git.ts';
 
@@ -72,6 +72,34 @@ export class MemStore implements Store {
   }
   async finishWorktreeRemove(id: string, reason: string, nowMs: number) { Object.assign(this.trees.find((t) => t.id === id)!, { removedAt: nowMs, removeReason: reason, removingAt: null }); }
   async releaseWorktreeRemove(id: string) { const t = this.trees.find((x) => x.id === id); if (t && t.removedAt === null) t.removingAt = null; }
+
+  waiters: WaiterRow[] = [];
+  async upsertWaiter(w: NewWaiter, id: string, nowMs: number) {
+    const hit = this.waiters.find((x) => x.closedAt === null && x.companyId === w.companyId && x.issueId === w.issueId && x.purpose === w.purpose);
+    const { expiresAt, ...rest } = w;
+    if (hit) { Object.assign(hit, rest, { updatedAt: nowMs, wokenAt: null }); return { id: hit.id, refreshed: true, wakeCount: hit.wakeCount }; }
+    this.waiters.push({ ...rest, expiresAt, id, createdAt: nowMs, updatedAt: nowMs, wokenAt: null, wakeCount: 0, closedAt: null, closeReason: null });
+    return { id, refreshed: false, wakeCount: 0 };
+  }
+  async listWaiters(companyId: string | undefined, o: { open?: boolean } = {}) {
+    return this.waiters.filter((x) => (!companyId || x.companyId === companyId) && (!o.open || x.closedAt === null)).sort((a, b) => a.createdAt - b.createdAt).map((x) => ({ ...x }));
+  }
+  async markWaiterWoken(id: string, nowMs: number, count: number) {
+    const x = this.waiters.find((y) => y.id === id);
+    if (!x || x.closedAt !== null || x.wakeCount !== count) return false;
+    x.wokenAt = nowMs; x.wakeCount++; return true;
+  }
+  async clearWaiterWoken(id: string) { const x = this.waiters.find((y) => y.id === id); if (x && x.closedAt === null) x.wokenAt = null; }
+  async closeWaiter(id: string, reason: string, nowMs: number) {
+    const x = this.waiters.find((y) => y.id === id && y.closedAt === null);
+    if (!x) return false;
+    x.closedAt = nowMs; x.closeReason = reason; return true;
+  }
+  async closeWaitersFor(companyId: string, issueId: string, purpose: string, reason: string, nowMs: number) {
+    let n = 0;
+    for (const x of this.waiters) if (x.closedAt === null && x.companyId === companyId && x.issueId === issueId && x.purpose === purpose) { x.closedAt = nowMs; x.closeReason = reason; n++; }
+    return n;
+  }
 }
 
 export const REPO_WT: OrcaWorktree = { path: WORKTREE, repoId: 'repo1', displayName: 'alr744', branch: 'refs/heads/alr744' };

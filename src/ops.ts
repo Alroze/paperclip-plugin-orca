@@ -9,6 +9,8 @@ import { RESET_TEXT, dailyFull, dailyText, dailyUse, freeLane, inLane, isImpl, i
 import { worktreePath, type OrcaAgent } from './orca.ts';
 import type { OrcaService, RunCtx, ToolOut, IssueInfo } from './service.ts';
 import type { WorkerRow, WorktreeRow } from './store.ts';
+import { MAX_WAKES, WAIT_MS, queuedText, waitingByRole } from './waitlist.ts';
+import { age } from './service.ts';
 
 const CLOSED = new Set(['done', 'cancelled']);
 const HOUR = 3_600_000;
@@ -151,10 +153,17 @@ export class Ops {
     if (found) judged = found.unknownModel ? { kind: 'unknown' } : { kind: 'implementers', implementers: found.implementers };
     const pctx: PickCtx = { s, role, data, judged, occ, open, agents, now, counts, limited: limitedList(p.limited) };
 
+    // Capacity refusals (busy lanes, used-up daily limit) leave a waiter and say so; policy refusals do not, a free lane cannot fix them.
+    // An explicit request refused for room waits only when nothing else that fits has room now (else the refusal names what does).
+    const waitFor = async (error: string): Promise<ToolOut> => {
+      if (!auto && autoPick(pctx).ok) return fail(error);
+      return fail(error + await this.enqueue(t.issue, run, role, data, judged, str(p.reviews), pctx.limited ?? [], auto ? null : { agent, model }));
+    };
+
     let picked: number | null = null;
     if (auto) {
       const pick = autoPick(pctx);
-      if (!pick.ok) return fail(pick.error);
+      if (!pick.ok) return pick.waits ? waitFor(pick.error) : fail(pick.error);
       agent = pick.entry.agent; model = pick.entry.model; picked = pick.lane;
     }
     const check = checkLaunch(s, agent, model, data, purpose);
@@ -186,7 +195,7 @@ export class Ops {
         : ` Nothing that fits this task has room now; the work waits until a lane frees or the daily limits reset at 00:00 UTC.`;
     };
     const use = dailyUse(s, counts, rule.provider, role);
-    if (dailyFull(use)) return fail(`Refused: ${dailyText(s, use)}.${others()}`);
+    if (dailyFull(use)) return waitFor(`Refused: ${dailyText(s, use)}.${others()}`);
     let lane: number | null = null;
     if (occ) {
       const slots = occ[role].slots, mine = slots.filter((x) => x.model === ruleKey(rule));
@@ -199,10 +208,10 @@ export class Ops {
         return fail(`Refused: ${rule.model} has only backup ${roleWord(role)} lanes (${mine.map((x) => x.n).join(', ')}). A backup lane is used only when no main ${roleWord(role)} lane's model may take the work, and ${main.join(', ')} may (busy or not).${others()}`);
       }
       lane = picked ?? usable.find((x) => !x.worker)?.n ?? null;
-      if (lane === null) return fail(`No free ${roleWord(role)} lane for ${rule.model}: its ${roleWord(role)} lane${usable.length > 1 ? 's' : ''} (${usable.map((x) => x.n).join(', ')}) ${usable.length > 1 ? 'are' : 'is'} busy.${others()}`);
+      if (lane === null) return waitFor(`No free ${roleWord(role)} lane for ${rule.model}: its ${roleWord(role)} lane${usable.length > 1 ? 's' : ''} (${usable.map((x) => x.n).join(', ')}) ${usable.length > 1 ? 'are' : 'is'} busy.${others()}`);
     } else if (rule.maxConcurrent) {
       const running = open.filter((w) => inLane(w, ruleKey(rule)) && isRunning(w, agents, now)).length;
-      if (running >= rule.maxConcurrent) return fail(`Lane full: ${running} of ${rule.maxConcurrent} ${rule.model} workers are running company-wide. Wait for one to finish; check orca_workers_list.${others()}`);
+      if (running >= rule.maxConcurrent) return waitFor(`Lane full: ${running} of ${rule.maxConcurrent} ${rule.model} workers are running company-wide. Wait for one to finish; check orca_workers_list.${others()}`);
     }
     const busy = agents.find((a) => worktreePath(a) === tree.path && a.state === 'working');
     if (busy) return fail(`A worker (${busy.orcaSessionId}) is still working in ${tree.path}. Wait for it, or use another worktree.`);
@@ -221,6 +230,9 @@ export class Ops {
     }
     const reg = await this.svc.registerWatch(t.issue, run, 'worktree', tree.path, verify);
     await this.d.store.updateWorker(w.id, { terminalHandle: launched.handle, watchId: reg.id });
+    try {
+      if (await this.d.store.closeWaitersFor(run.companyId, t.issue.id, purpose, 'launched', now)) this.d.log.info('lane waiter closed', { task: t.issue.identifier, purpose, reason: 'launched' });
+    } catch (e) { this.d.log.warn('closing the lane waiter failed; it can still be woken (at most 3 times) until it gives up or expires', { task: t.issue.identifier, error: err(e) }); }
     await this.d.store.upsertWorktree({ id: this.d.uuid(), companyId: run.companyId, issueId: t.issue.id, issueIdentifier: t.issue.identifier, agentId: run.agentId, repo: repoName, name: tree.displayName ?? null, path: tree.path,
       createdByPlugin: false, createdAt: now, nextCheckAt: null, removingAt: null, removedAt: null, removeReason: null });
 
@@ -248,6 +260,28 @@ export class Ops {
       content: `Launched ${agent} ${model}${lane !== null ? ` (${auto ? 'auto-picked' : 'requested'} ${roleWord(role)} lane ${lane})` : auto ? ' (auto-picked)' : ''} in ${tree.path}${session ? `, session ${session}` : ' (its session id appears in orca_workers_list once the worker has started)'}. Watch ${reg.id} registered. Set your 4-hour backstop monitor now and end this run.`,
       data: { workerId: w.id, agent, model, autoPicked: auto, purpose, provider: rule.provider, lane, sessionId: session, terminalHandle: launched.handle, watchId: reg.id, worktree: tree.path },
     };
+  }
+
+  /**
+   * Records (or refreshes) the waiter for this task and purpose and returns the line for the refusal. A waiter already woken
+   * MAX_WAKES times is closed as gave_up and a fresh one starts. A store failure only loses the waiter, never the refusal.
+   */
+  private async enqueue(issue: IssueInfo, run: RunCtx, role: Role, data: string, judged: Judged, reviews: string, limited: string[], requested: { agent: string; model: string } | null): Promise<string> {
+    const now = this.d.now();
+    const row = { companyId: run.companyId, issueId: issue.id, issueIdentifier: issue.identifier, agentId: run.agentId, purpose: role, dataClass: data === 'sensitive' ? 'sensitive' as const : 'code' as const,
+      reviews: reviews || null, judged, limited, requestedAgent: requested?.agent ?? null, requestedModel: requested?.model ?? null, expiresAt: now + WAIT_MS };
+    try {
+      let r = await this.d.store.upsertWaiter(row, this.d.uuid(), now);
+      if (r.wakeCount >= MAX_WAKES) {
+        await this.d.store.closeWaiter(r.id, 'gave_up', now);
+        r = await this.d.store.upsertWaiter(row, this.d.uuid(), now);
+      }
+      this.d.log.info(r.refreshed ? 'lane waiter refreshed' : 'lane waiter queued', { task: issue.identifier, purpose: role, waiterId: r.id });
+      return `\n${queuedText(role)}`;
+    } catch (e) {
+      this.d.log.warn('could not queue the lane waiter', { task: issue.identifier, purpose: role, error: err(e) });
+      return '';
+    }
   }
 
   /** The repository name of a worktree (Orca's worktree list has only the repo id). */
@@ -435,6 +469,8 @@ export class Ops {
     const open = await this.d.store.listWorkers(run.companyId, { open: true });
     const counts = launchesToday(s, await this.d.store.listWorkers(run.companyId, { launchedSince: utcDayStart(now) }), now);
     const occ = occupancy(s, open, agents, now);
+    const waiting = waitingByRole(await this.d.store.listWaiters(run.companyId, { open: true }), now);
+    const waitingOf = (role: Role) => { const w = waiting.find((x) => x.role === role)!; return { count: w.count, oldestMs: w.oldestMs }; };
     let fitting: Set<string> | null = null;
     let pctx: PickCtx | null = null;
     if (purpose) {
@@ -470,13 +506,13 @@ export class Ops {
           return { lane: x.n, backup: x.backup, model: m?.model ?? x.model, agent: m?.agent ?? x.model.split(':')[0], provider: m?.provider ?? null, providerName: m ? provName(m.provider) : null,
             busy: x.worker ? { task: x.worker.issueIdentifier, workerId: x.worker.id } : null, ...(f ?? {}) };
         });
-        return { role, lanes, daily, overflow: occ[role].overflow.length };
+        return { role, lanes, daily, overflow: occ[role].overflow.length, waiting: waitingOf(role) };
       }
       const models = s.models.filter((m) => rolesOf(s, m).includes(role)).map((m) => {
         const running = open.filter((w) => inLane(w, ruleKey(m)) && isRunning(w, agents, now)).length;
         return { model: m.model, agent: m.agent, provider: m.provider, providerName: provName(m.provider), running, maxConcurrent: m.maxConcurrent ?? null, ...(fits(null, ruleKey(m)) ?? {}) };
       });
-      return { role, models, daily };
+      return { role, models, daily, waiting: waitingOf(role) };
     });
     const lines: string[] = [occ
       ? 'Role lanes, in order. Leave agent and model out of orca_worker_launch and the plugin picks the first free lane that fits.'
@@ -492,6 +528,7 @@ export class Ops {
         for (const m of r.models) lines.push(`  ${m.model} (${m.agent}, ${m.providerName})  ${m.running} running${m.maxConcurrent ? ` of ${m.maxConcurrent}` : ', no cap'}${'fits' in m ? (m.fits ? '  fits' : `  does not fit: ${m.why}`) : ''}`);
       }
       for (const d of r.daily) lines.push(`  daily limit ${d.providerName}: ${d.used} of ${d.limit} today${d.full ? ' (used up)' : ''}`);
+      if (r.waiting.count) lines.push(`  waiting: ${r.waiting.count} task${r.waiting.count > 1 ? 's' : ''} queued for a lane (oldest ${age(r.waiting.oldestMs ?? 0)}); the plugin wakes them in order as lanes free`);
     }
     lines.push(`Daily limits ${RESET_TEXT}.`);
     const autoData = pick ? (pick.ok ? { agent: pick.entry.agent, model: pick.entry.model, lane: pick.lane } : { error: pick.error }) : undefined;

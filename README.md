@@ -65,6 +65,15 @@ Each model has an Orca **agent kind** (`claude`, `codex`, `opencode`: how it is 
 - **Daily limits** (`providers[].dailyLimits`, per role): most workers the plugin may launch per UTC day for that provider and role. 0 or missing = no limit. Failed launches do not count. Resets at 00:00 UTC.
 - Refusals for a busy lane or a used-up daily limit list what else has room and fits the task (role, data rule, independence, lanes, daily limits): free lanes lowest first, or models with room when lanes are not set. When only the fallback reviewer may judge the work and it has no room, the work waits; limits are never bypassed.
 
+### Lane waitlist (0.8.0)
+
+- A launch refused **for lack of room** leaves a waiter, and the refusal ends with "Queued: the Orca plugin will wake you on this task when a <role> lane frees (or the daily limit resets). Don't poll or retry before then." Room refusals are: auto finding every allowed lane busy or its provider's daily limit used, and an explicit launch whose model has no free lane, a full `maxConcurrent` cap or a used-up daily limit when no other lane or model that fits the task has room either (if one has, the refusal names it and nothing is queued).
+- **Policy refusals never queue**, because a free lane cannot fix them: the data rule, the model allowlist or role, independence and review rules (including "only the fallback reviewer may judge it"), no lanes set for the role, a model without a lane of the role, a model with only backup lanes, and auto refusals where nothing in the settings may take the work. A busy worktree, a CLI failure or bad arguments do not queue either.
+- One open waiter per task and purpose (table `lane_waiter`, migration 005): the task, the agent that was refused (the one woken), purpose, data class, the judged work for independence, `limited` providers and any explicitly requested agent and model. A repeat refusal updates it and keeps its place in the queue and its expiry.
+- Every minute the job goes through open waiters oldest first and, using the launch's own auto-pick (lane use, role, data rule, independence, daily limits, backup rule), wakes the agent on the task when a launch would succeed now: "An Orca <role> lane is free now: launch again with orca_worker_launch, leaving out agent and model." (idempotency key `orca-lane-free:<waiterId>:<attempt>`). A woken waiter softly holds the lane it would take for 10 minutes, so one free lane wakes one waiter; the hold only affects who is woken, not launches. Without a launch by then it may be woken again, at most 3 times, then it closes as `gave_up` (a refusal after the last wake starts a fresh waiter).
+- Waiters close on a successful launch for the same task and purpose (`launched`), when the task is done or cancelled (`issue_closed`) or no longer visible (`issue_not_visible`), and 6 hours after the first refusal (`expired`). A wake the host refuses counts as an attempt and lets the lane go.
+- `orca_lanes` shows "waiting: n tasks queued for a lane (oldest …)" per role (data `roles[].waiting: {count, oldestMs}`); `lanes-status` has `roles[].waiting` and `oldestWaitAt`; the lanes page shows "Waiting: n" under each role.
+
 ### Settings page
 
 Company settings, "Orca bridge" (`/company/settings/orca`). Top to bottom: a save bar (Discard, Reset to defaults, Save; Save is disabled while there are errors, listed in a red box); **Providers, models and roles**, a matrix with a row per provider (name, default role checkboxes, Add model) and its models nested below (model dropdown filled from the catalog or "Other (type it)", launcher dropdown, provider dropdown, role checkboxes greyed when inherited, max at once, sensitive data Allowed/Never, move up/down, remove); a **Workers per day** row under each provider (one number per role the provider or its models can take; 0 = no limit); **Lanes per role**, with a button that loads a proposal from today's caps (you review it and Save; nothing is applied silently), then one card per role with add, remove, reorder and a model dropdown per lane (only models with that role), and a per-model total across roles; **Who reviews what**, one box per rule with a "work done by" dropdown (any work, a provider, a model) and an ordered reviewer list (preferred first, then fallbacks); **Cleanup** toggles. Saving writes the plugin config through Paperclip's own API with your session and leaves the other keys alone.
@@ -75,7 +84,7 @@ The model catalog is discovered from read-only files: OpenCode models from `prov
 
 **Orca bridge** in the main left menu opens `/<company>/orca-bridge`: how many Orca workers are active right now for the company.
 
-- **Active by role:** Development (implement), Review, QA, Security, Plan, each with how many are open; a "Watched (no role)" tile appears when sessions registered with `orca_watch_add` are tracked.
+- **Active by role:** Development (implement), Review, QA, Security, Plan, each with how many are open and how many tasks wait for a lane ("Waiting: n", with the oldest wait, 0.8.0); a "Watched (no role)" tile appears when sessions registered with `orca_watch_add` are tracked.
 - **Model lanes:** every model in the settings, idle ones included: active / cap (or "no cap"), provider, what its active workers are doing (for example "1 review, 1 security") and open workers. A full lane is marked. Lanes removed from the settings still show while they have open workers.
 - **Active workers:** task (link), model, role, Orca state and how long it has run, longest running first.
 
@@ -120,7 +129,7 @@ Active means what the lane cap means at launch: the worker's Orca session is `wo
 
 ## Storage
 
-Tables `watch` (migration 001), `worker` and `worktree` (migration 002; role columns 003; the role lane number, 004) in the plugin's database namespace. The job and the tools share it; closing a watch is a conditional `UPDATE ... WHERE status='active'`, so two ticks cannot both fire the same watch. Statuses: `active`, `finished`, `expired`, `removed`.
+Tables `watch` (migration 001), `worker` and `worktree` (migration 002; role columns 003; the role lane number, 004), `lane_waiter` (005) in the plugin's database namespace. The job and the tools share it; closing a watch is a conditional `UPDATE ... WHERE status='active'`, so two ticks cannot both fire the same watch. Statuses: `active`, `finished`, `expired`, `removed`.
 
 ## Develop
 

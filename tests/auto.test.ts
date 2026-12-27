@@ -33,7 +33,7 @@ describe('auto lane picking', () => {
     assert.deepEqual(picked(await auto(h, { worktree: '/wt/b' })), ['omniroute/nvidia-free', 2, true]);
     assert.deepEqual(picked(await auto(h, { worktree: '/wt/c' })), ['omniroute/nvidia-free', 3, true]);
     const e = (await auto(h, { worktree: '/wt/d' })).error!;
-    assert.equal(e, 'Refused: no development lane can take this work now. Tried in lane order: lane 1 codex-smart: busy (ALR-123); lane 2 omniroute/nvidia-free: busy (ALR-123); lane 3 omniroute/nvidia-free: busy (ALR-123). The work waits until a lane frees or the daily limits reset at 00:00 UTC.');
+    assert.equal(e, 'Refused: no development lane can take this work now. Tried in lane order: lane 1 codex-smart: busy (ALR-123); lane 2 omniroute/nvidia-free: busy (ALR-123); lane 3 omniroute/nvidia-free: busy (ALR-123). The work waits until a lane frees or the daily limits reset at 00:00 UTC.\nQueued: the Orca plugin will wake you on this task when a development lane frees (or the daily limit resets). Don\'t poll or retry before then.');
   });
   test('model "auto" works the same; only one of agent and model is refused', async () => {
     const h = multi({ lanes: L });

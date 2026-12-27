@@ -1,7 +1,7 @@
 // Main-menu entry and the lanes page: active Orca workers per role and per model lane for the current company.
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { usePluginData, useHostLocation, useHostNavigation, type PluginPageProps, type PluginSidebarProps } from '@paperclipai/plugin-sdk/ui';
-import type { DailyLimitStatus, LaneStatus, LanesStatus, RoleKey, RoleLaneStatus } from '../lanes.ts';
+import type { DailyLimitStatus, LaneStatus, LanesStatus, RoleCount, RoleKey, RoleLaneStatus } from '../lanes.ts';
 import type { GroupStat, HistoryRange, LanesHistory } from '../history.ts';
 import { css } from './style.ts';
 
@@ -16,6 +16,8 @@ const duration = (ms: number): string => {
   return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
 };
 const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+/** "Waiting: n" for a role's stat, with the oldest wait when any. */
+const waitText = (r: RoleCount, at: number) => `Waiting: ${r.waiting}${r.waiting && r.oldestWaitAt !== null ? ` (oldest ${duration(at - r.oldestWaitAt)})` : ''}`;
 const SHORT: Record<RoleKey, string> = { implement: 'development', review: 'review', qa: 'QA', security: 'security', plan: 'plan', none: 'watched' };
 
 function Icon() {
@@ -318,10 +320,11 @@ export function OrcaLanesPage({ context }: PluginPageProps) {
             <h3 id="orca-by-role">Active by role{totalActive !== null ? ` (${totalActive} in all)` : ''}</h3>
             <ul className="stats">
               {d.roles.map((r) => (
-                <li className="stat" key={r.role} aria-label={`${r.label}: ${r.active === null ? 'unknown' : r.active} active, ${r.open} open`}>
+                <li className="stat" key={r.role} aria-label={`${r.label}: ${r.active === null ? 'unknown' : r.active} active, ${r.open} open${r.role !== 'none' ? `, ${waitText(r, d.generatedAt)}` : ''}`}>
                   <span className="n" aria-hidden="true">{r.active === null ? '?' : r.active}</span>
                   <span className="l" aria-hidden="true">{r.label}</span>
                   <span className="hint" aria-hidden="true">{r.open} open</span>
+                  {r.role !== 'none' && <span className="hint" aria-hidden="true" title="Tasks whose launch was refused for lack of a free lane; the plugin wakes them in order as lanes free">{waitText(r, d.generatedAt)}</span>}
                 </li>
               ))}
             </ul>

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { NS, deriveNamespace } from '../src/namespace.ts';
 
 test('the migration names exactly the derived schema', () => {
-  const sql = ['001_init.sql', '002_workers.sql', '003_worker_roles.sql', '004_worker_lane.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')).join('\n');
+  const sql = ['001_init.sql', '002_workers.sql', '003_worker_roles.sql', '004_worker_lane.sql', '005_lane_waiter.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')).join('\n');
   const named = new Set([...sql.matchAll(/\b(plugin_[a-z0-9_]+)\./g)].map((m) => m[1]));
   assert.deepEqual([...named], [NS]);
   assert.equal(NS, deriveNamespace('mzaferyahsi.orca', 'orca_watch'));

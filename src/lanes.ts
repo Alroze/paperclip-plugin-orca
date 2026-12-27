@@ -4,7 +4,8 @@ import { ROLES, capacityOf, entryKey, providerOf, type Role, type Settings } fro
 import { dailyUse, inLane, isRunning, launchesToday, occupancy, utcDayStart, workerRole } from './capacity.ts';
 import type { OrcaAgent } from './orca.ts';
 import type { OrcaService } from './service.ts';
-import type { WorkerRow } from './store.ts';
+import type { WaiterRow, WorkerRow } from './store.ts';
+import { waitingByRole } from './waitlist.ts';
 
 export type RoleKey = Role | 'none';
 export const ROLE_LABELS: Record<RoleKey, string> = {
@@ -17,6 +18,10 @@ export interface RoleCount {
   active: number | null;
   /** Open (not closed) workers the plugin tracks. */
   open: number;
+  /** Tasks queued for a lane of this role (launch refused for lack of room); 0 for the watched row. */
+  waiting: number;
+  /** When the oldest of them was queued; null when none waits. */
+  oldestWaitAt: number | null;
 }
 export interface LaneStatus {
   /** `agent:model` of the settings entry, the key the lane cap counts by. */
@@ -80,24 +85,28 @@ export async function lanesStatus(svc: OrcaService, companyId: string): Promise<
   const open = await d.store.listWorkers(companyId, { open: true });
   const now = d.now();
   const today = await d.store.listWorkers(companyId, { launchedSince: utcDayStart(now) });
+  const waiters = await d.store.listWaiters(companyId, { open: true });
   let agents: OrcaAgent[] | null = null;
   let cliError: string | null = null;
   try { agents = await d.cli(s).list(); } catch (e) { cliError = err(e); }
-  return summarise(s, companyId, open, agents, cliError, now, today);
+  return summarise(s, companyId, open, agents, cliError, now, today, waiters);
 }
 
 /** Pure part of lanesStatus. agents null = the CLI failed: open counts only, active unknown. */
-export function summarise(s: Settings, companyId: string, open: WorkerRow[], agents: OrcaAgent[] | null, cliError: string | null, now: number, today: WorkerRow[] = []): LanesStatus {
+export function summarise(s: Settings, companyId: string, open: WorkerRow[], agents: OrcaAgent[] | null, cliError: string | null, now: number, today: WorkerRow[] = [], waiters: WaiterRow[] = []): LanesStatus {
   const ok = agents !== null;
   const list = agents ?? [];
   const activeOf = (w: WorkerRow): boolean | null => (ok ? isRunning(w, list, now) : null);
   const rows = open.map((w) => ({ w, role: (workerRole(w) ?? 'none') as RoleKey, active: activeOf(w) }));
 
   const roleKeys: RoleKey[] = [...ROLES, 'none'];
+  const waiting = waitingByRole(waiters, now);
   const roles: RoleCount[] = roleKeys
     .map((role) => {
       const mine = rows.filter((r) => r.role === role);
-      return { role, label: ROLE_LABELS[role], active: ok ? mine.filter((r) => r.active).length : null, open: mine.length };
+      const w = waiting.find((x) => x.role === role);
+      return { role, label: ROLE_LABELS[role], active: ok ? mine.filter((r) => r.active).length : null, open: mine.length,
+        waiting: w?.count ?? 0, oldestWaitAt: w?.oldestMs === null || w?.oldestMs === undefined ? null : now - w.oldestMs };
     })
     // The watched row only appears when something is watched.
     .filter((r) => r.role !== 'none' || r.open > 0);

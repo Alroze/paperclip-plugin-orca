@@ -18,7 +18,7 @@ const guard = await import(HOST_DB).catch(() => null) as null | {
 const pg = await startPg();
 const skip = !pg;
 let store: PgStore;
-const migration = ['001_init.sql', '002_workers.sql', '003_worker_roles.sql', '004_worker_lane.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')).join('\n');
+const migration = ['001_init.sql', '002_workers.sql', '003_worker_roles.sql', '004_worker_lane.sql', '005_lane_waiter.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')).join('\n');
 
 before(async () => {
   if (!pg) return;
@@ -110,5 +110,45 @@ describe('PgStore', { skip }, () => {
     await store.finishWorktreeRemove(ID(30), 'merged_clean', 100_003);
     assert.equal((await store.listWorktrees(COMPANY, { open: true })).length, 0);
     assert.equal((await store.upsertWorktree({ ...t, id: ID(32) })).id, ID(32), 'a removed path can be tracked again');
+  });
+  test('lane waiters: one open per task and purpose, upsert keeps place and expiry, claim-before-wake, close, company scoping', async () => {
+    const judged = { kind: 'implementers' as const, implementers: [{ agent: 'codex', model: 'codex-smart', provider: 'openai', label: 'codex-smart (OpenAI)' }] };
+    const nw = { companyId: COMPANY, issueId: ISSUE, issueIdentifier: 'ALR-123', agentId: AGENT, purpose: 'review', dataClass: 'code' as const, reviews: ID(20), judged, limited: ['anthropic', 'zhipu'],
+      requestedAgent: null, requestedModel: null, expiresAt: Date.parse('2026-12-26T16:00:00Z') };
+    const t0 = Date.parse('2026-12-26T10:00:00Z');
+    assert.deepEqual(await store.upsertWaiter(nw, ID(40), t0), { id: ID(40), refreshed: false, wakeCount: 0 });
+    assert.equal(await store.markWaiterWoken(ID(40), t0 + 60_000, 0), true);
+    assert.equal(await store.markWaiterWoken(ID(40), t0 + 60_000, 0), false, 'the same attempt is claimed once');
+    const again = await store.upsertWaiter({ ...nw, dataClass: 'sensitive', requestedAgent: 'claude', requestedModel: 'claude-sonnet-5-6', expiresAt: t0 + 999 }, ID(41), t0 + 120_000);
+    assert.deepEqual(again, { id: ID(40), refreshed: true, wakeCount: 1 });
+    let [w] = await store.listWaiters(COMPANY, { open: true });
+    assert.equal(w!.createdAt, t0);
+    assert.equal(w!.updatedAt, t0 + 120_000);
+    assert.equal(w!.expiresAt, Date.parse('2026-12-26T16:00:00Z'), 'expiry kept');
+    assert.equal(w!.wokenAt, null, 'a repeat refusal clears the wake');
+    assert.equal(w!.wakeCount, 1);
+    assert.equal(w!.dataClass, 'sensitive');
+    assert.deepEqual(w!.judged, judged);
+    assert.deepEqual(w!.limited, ['anthropic', 'zhipu']);
+    assert.deepEqual([w!.requestedAgent, w!.requestedModel, w!.reviews], ['claude', 'claude-sonnet-5-6', ID(20)]);
+    await store.upsertWaiter({ ...nw, purpose: 'qa', judged: { kind: 'unknown' }, limited: [] }, ID(42), t0 + 180_000);
+    const all = await store.listWaiters(COMPANY, { open: true });
+    assert.deepEqual(all.map((x) => [x.id, x.purpose]), [[ID(40), 'review'], [ID(42), 'qa']]);
+    assert.deepEqual(all[1]!.judged, { kind: 'unknown' });
+    assert.deepEqual(all[1]!.limited, []);
+    assert.equal(await store.markWaiterWoken(ID(40), t0 + 200_000, 1), true);
+    await store.clearWaiterWoken(ID(40));
+    [w] = await store.listWaiters(COMPANY, { open: true });
+    assert.deepEqual([w!.wokenAt, w!.wakeCount], [null, 2]);
+    assert.equal((await store.listWaiters(OTHER_COMPANY)).length, 0);
+    assert.equal(await store.closeWaitersFor(COMPANY, ISSUE, 'review', 'launched', t0 + 300_000), 1);
+    assert.equal(await store.closeWaitersFor(COMPANY, ISSUE, 'review', 'launched', t0 + 300_000), 0);
+    assert.equal(await store.closeWaiter(ID(42), 'expired', t0 + 400_000), true);
+    assert.equal(await store.closeWaiter(ID(42), 'expired', t0 + 400_000), false);
+    assert.equal(await store.markWaiterWoken(ID(42), t0, 0), false, 'a closed waiter is not woken');
+    assert.equal((await store.listWaiters(COMPANY, { open: true })).length, 0);
+    const closed = await store.listWaiters(COMPANY);
+    assert.deepEqual(closed.map((x) => [x.closeReason, x.closedAt]), [['launched', t0 + 300_000], ['expired', t0 + 400_000]]);
+    assert.deepEqual(await store.upsertWaiter(nw, ID(43), t0 + 500_000), { id: ID(43), refreshed: false, wakeCount: 0 }, 'a closed waiter does not block a new one');
   });
 });

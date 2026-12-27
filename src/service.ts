@@ -7,6 +7,7 @@ import { isActingAgentGone } from './acting.ts';
 import { Ops } from './ops.ts';
 import { UUID, inWorktree, type OrcaAgent } from './orca.ts';
 import type { Store, WatchRow } from './store.ts';
+import { wakeWaiters } from './waitlist.ts';
 
 export interface IssueInfo { id: string; identifier: string; status: string; assigneeAgentId: string | null }
 /**
@@ -167,10 +168,11 @@ export class OrcaService {
       const watches = await this.d.store.listActive();
       const workers = await this.d.store.listWorkers(undefined, { open: true });
       const trees = await this.d.store.listWorktrees(undefined, { open: true });
-      const first = watches[0]?.companyId ?? workers[0]?.companyId ?? trees[0]?.companyId ?? (await this.d.store.listWorkers(undefined))[0]?.companyId;
+      const waiters = await this.d.store.listWaiters(undefined, { open: true });
+      const first = watches[0]?.companyId ?? workers[0]?.companyId ?? trees[0]?.companyId ?? waiters[0]?.companyId ?? (await this.d.store.listWorkers(undefined))[0]?.companyId;
       const s = await this.d.settings(first);
-      // With nothing tracked and the untracked sweep off there is nothing to do.
-      if (!watches.length && !workers.length && !trees.length && !s.autoCloseUntrackedSessions) return { checked: 0, hits: 0, cliOk: true };
+      // With nothing tracked, nobody waiting for a lane and the untracked sweep off there is nothing to do.
+      if (!watches.length && !workers.length && !trees.length && !waiters.length && !s.autoCloseUntrackedSessions) return { checked: 0, hits: 0, cliOk: true };
       this.lastSettings = s;
       let agents: OrcaAgent[] | null = null;
       try {
@@ -199,6 +201,11 @@ export class OrcaService {
       if (agents) {
         try { await this.ops.cleanup(agents, s); }
         catch (e) { this.d.log.warn('cleanup failed; retried next tick', { error: String(e instanceof Error ? e.message : e).slice(0, 200) }); }
+        // After cleanup, so lanes it freed count. Needs the agent list: lane use is unknown without it.
+        if (waiters.length) {
+          try { await wakeWaiters(this, agents); }
+          catch (e) { this.d.log.warn('lane waitlist failed; retried next tick', { error: String(e instanceof Error ? e.message : e).slice(0, 200) }); }
+        }
       }
       return { checked: watches.length, hits, cliOk: agents !== null };
     } finally { this.polling = false; }

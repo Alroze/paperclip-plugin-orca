@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.7.1",
+  "version": "0.8.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -33,7 +33,7 @@
     {
       "jobKey": "poll",
       "displayName": "Check Orca workers",
-      "description": "Runs orca agent list once and wakes the assignee of every task whose watched worker finished.",
+      "description": "Runs orca agent list once, wakes the assignee of every task whose watched worker finished, and wakes the oldest tasks queued for a lane when one frees.",
       "schedule": "* * * * *"
     }
   ],
@@ -137,7 +137,7 @@
     {
       "name": "orca_worker_launch",
       "displayName": "Launch an Orca worker",
-      "description": "Launch a worker in a worktree for your task, register its watch and record it on the task. Normally leave agent and model out: the plugin picks the first free lane of the purpose that passes every rule (role, data rule, independence, daily limit, backup lanes) and says which lane it took; a refusal lists each lane tried and why it did not fit. Giving agent and model launches exactly that model, under the same rules. Only the task's assignee. Then set your 4-hour backstop monitor and end the run.",
+      "description": "Launch a worker in a worktree for your task, register its watch and record it on the task. Normally leave agent and model out: the plugin picks the first free lane of the purpose that passes every rule (role, data rule, independence, daily limit, backup lanes) and says which lane it took; a refusal lists each lane tried and why it did not fit. When every lane that may take the work is busy (or the daily limit is used up) the refusal says it is queued: the plugin wakes you on the task when a lane frees, so don't poll or retry before then. Giving agent and model launches exactly that model, under the same rules. Only the task's assignee. Then set your 4-hour backstop monitor and end the run.",
       "parametersSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -291,7 +291,7 @@
     {
       "name": "orca_lanes",
       "displayName": "List Orca lanes",
-      "description": "Read only. The lanes per role in order (lane number = preference; backup lanes marked), busy or free, and today's launches against each provider's daily limit (resets 00:00 UTC). With purpose (and for review, QA or security the task and reviews) it shows which lane orca_worker_launch would auto-pick now and why other lanes don't fit. You don't need it before launching: leave agent and model out of orca_worker_launch and the plugin picks.",
+      "description": "Read only. The lanes per role in order (lane number = preference; backup lanes marked), busy or free, and today's launches against each provider's daily limit (resets 00:00 UTC). With purpose (and for review, QA or security the task and reviews) it shows which lane orca_worker_launch would auto-pick now and why other lanes don't fit, plus how many tasks are queued per role waiting for a lane. You don't need it before launching: leave agent and model out of orca_worker_launch and the plugin picks.",
       "parametersSchema": {
         "type": "object",
         "additionalProperties": false,

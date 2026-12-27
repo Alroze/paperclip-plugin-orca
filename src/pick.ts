@@ -24,7 +24,11 @@ export interface Verdict {
   /** Allowed for the work (role, data, independence, daily limit), busy or not. */
   allowed: boolean;
 }
-export type Pick = { ok: true; entry: ModelEntry; lane: number | null } | { ok: false; error: string };
+/**
+ * waits: the refusal is for lack of room (a lane or model allowed for the work is busy, or a daily limit is used up), so a lane
+ * freeing or the daily reset can fix it. False for policy refusals (no lanes or role set, nothing allowed by the data or review rules).
+ */
+export type Pick = { ok: true; entry: ModelEntry; lane: number | null } | { ok: false; error: string; waits: boolean };
 
 /** Why this model may not take the work regardless of room: listed, wildcard, role, data rule, independence, daily limit. Null = allowed. */
 function ruleWhy(c: PickCtx, key: string, allowed: Set<string>, explicit = false): string | null {
@@ -83,13 +87,13 @@ export function verdicts(c: PickCtx): Verdict[] {
 /** The first lane (or model) auto would take now, or a refusal naming what was tried and why each did not fit. */
 export function autoPick(c: PickCtx): Pick {
   const word = roleWord(c.role);
-  if (c.occ && !c.occ[c.role].slots.length) return { ok: false, error: `Refused: no ${word} lanes are set in the Orca settings.` };
+  if (c.occ && !c.occ[c.role].slots.length) return { ok: false, waits: false, error: `Refused: no ${word} lanes are set in the Orca settings.` };
   const vs = verdicts(c);
   const hit = vs.find((v) => v.fits);
   if (hit) return { ok: true, entry: c.s.models.find((m) => entryKey(m) === hit.key)!, lane: hit.lane };
-  if (!vs.length) return { ok: false, error: `Refused: no model has the ${word} role in the Orca settings.` };
+  if (!vs.length) return { ok: false, waits: false, error: `Refused: no model has the ${word} role in the Orca settings.` };
   const tried = vs.map((v) => `${v.lane !== null ? `lane ${v.lane} ` : ''}${v.model}${v.backup ? ' (backup)' : ''}: ${v.why}`).join('; ');
   const waits = vs.some((v) => v.allowed || /daily .* limit/.test(v.why ?? ''));
-  return { ok: false, error: `Refused: no ${word} ${c.occ ? 'lane' : 'model'} can take this work now. Tried in ${c.occ ? 'lane' : 'settings'} order: ${tried}. `
+  return { ok: false, waits, error: `Refused: no ${word} ${c.occ ? 'lane' : 'model'} can take this work now. Tried in ${c.occ ? 'lane' : 'settings'} order: ${tried}. `
     + (waits ? 'The work waits until a lane frees or the daily limits reset at 00:00 UTC.' : 'Nothing in the settings may take this work; the lanes, roles or review rules need changing.') };
 }

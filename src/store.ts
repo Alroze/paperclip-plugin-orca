@@ -4,6 +4,7 @@
 import type { Db } from './host.ts';
 import { NS } from './namespace.ts';
 import type { Progress } from './detect.ts';
+import type { Judged } from './policy.ts';
 
 export interface WatchRow {
   id: string; companyId: string; issueId: string; issueIdentifier: string; agentId: string; runId: string | null;
@@ -46,7 +47,40 @@ export interface Store {
   claimWorktreeRemove(id: string, nowMs: number, staleMs: number): Promise<boolean>;
   finishWorktreeRemove(id: string, reason: string, nowMs: number): Promise<void>;
   releaseWorktreeRemove(id: string): Promise<void>;
+
+  // ---- lane waiters (0.8.0) ----
+  /** Records a waiter; the open waiter for the same task and purpose is updated in place (its place in the queue and expiry kept, woken cleared). */
+  upsertWaiter(w: NewWaiter, id: string, nowMs: number): Promise<{ id: string; refreshed: boolean; wakeCount: number }>;
+  /** Waiters oldest first; only open ones when `open`. */
+  listWaiters(companyId: string | undefined, o?: { open?: boolean }): Promise<WaiterRow[]>;
+  /** Claims a wake: sets woken_at and adds one to wake_count, only if the waiter is open and its count is still `count`. */
+  markWaiterWoken(id: string, nowMs: number, count: number): Promise<boolean>;
+  /** Clears woken_at (the wake could not be sent); the attempt stays counted. */
+  clearWaiterWoken(id: string): Promise<void>;
+  /** Closes an open waiter. False when it was already closed. */
+  closeWaiter(id: string, reason: string, nowMs: number): Promise<boolean>;
+  /** Closes the open waiter of a task and purpose, if any. */
+  closeWaitersFor(companyId: string, issueId: string, purpose: string, reason: string, nowMs: number): Promise<number>;
 }
+
+/** A launch refused for lack of room, waiting for a lane (or the daily limit reset). */
+export interface WaiterRow {
+  id: string; companyId: string; issueId: string; issueIdentifier: string;
+  /** The agent that called orca_worker_launch: the one woken. */
+  agentId: string;
+  purpose: string; dataClass: 'code' | 'sensitive';
+  /** The `reviews` argument of the refused launch (worker or task judged), for reference. */
+  reviews: string | null;
+  /** Who did the work being judged, as the launch saw it (independence). */
+  judged: Judged;
+  /** Providers the caller reported usage-limited. */
+  limited: string[];
+  /** Agent and model the caller asked for explicitly (null for an auto launch). */
+  requestedAgent: string | null; requestedModel: string | null;
+  createdAt: number; updatedAt: number; expiresAt: number;
+  wokenAt: number | null; wakeCount: number; closedAt: number | null; closeReason: string | null;
+}
+export type NewWaiter = Pick<WaiterRow, 'companyId' | 'issueId' | 'issueIdentifier' | 'agentId' | 'purpose' | 'dataClass' | 'reviews' | 'judged' | 'limited' | 'requestedAgent' | 'requestedModel' | 'expiresAt'>;
 
 export interface WorkerRow {
   id: string; companyId: string; issueId: string; issueIdentifier: string; agentId: string; runId: string | null;
@@ -101,6 +135,25 @@ export function worktreeFromRow(r: Record<string, unknown>): WorktreeRow {
   return {
     id: String(r.id), companyId: String(r.company_id), issueId: String(r.issue_id), issueIdentifier: String(r.issue_identifier), agentId: String(r.agent_id), repo: t('repo'), name: t('name'),
     path: String(r.path), createdByPlugin: r.created_by_plugin === true, createdAt: ms(r.created_at) ?? 0, nextCheckAt: ms(r.next_check_at), removingAt: ms(r.removing_at), removedAt: ms(r.removed_at), removeReason: t('remove_reason'),
+  };
+}
+
+function parseJudged(v: unknown): Judged {
+  try {
+    const j = (typeof v === 'string' ? JSON.parse(v) : v) as Judged | null;
+    if (j && (j.kind === 'none' || j.kind === 'unknown')) return { kind: j.kind };
+    if (j && j.kind === 'implementers' && Array.isArray(j.implementers)) return { kind: 'implementers', implementers: j.implementers };
+  } catch { /* fall through */ }
+  return { kind: 'none' };
+}
+export function waiterFromRow(r: Record<string, unknown>): WaiterRow {
+  const t = (k: string) => (r[k] === null || r[k] === undefined ? null : String(r[k]));
+  return {
+    id: String(r.id), companyId: String(r.company_id), issueId: String(r.issue_id), issueIdentifier: String(r.issue_identifier), agentId: String(r.agent_id),
+    purpose: String(r.purpose), dataClass: r.data_class === 'sensitive' ? 'sensitive' : 'code', reviews: t('reviews'), judged: parseJudged(r.judged),
+    limited: (t('limited') ?? '').split(',').map((x) => x.trim()).filter(Boolean), requestedAgent: t('requested_agent'), requestedModel: t('requested_model'),
+    createdAt: ms(r.created_at) ?? 0, updatedAt: ms(r.updated_at) ?? 0, expiresAt: ms(r.expires_at) ?? 0, wokenAt: ms(r.woken_at), wakeCount: Number(r.wake_count ?? 0),
+    closedAt: ms(r.closed_at), closeReason: t('close_reason'),
   };
 }
 
@@ -247,5 +300,55 @@ export class PgStore implements Store {
   }
   async releaseWorktreeRemove(id: string): Promise<void> {
     await this.db.execute(`UPDATE ${NS}.worktree SET removing_at=NULL WHERE id=$1::uuid AND removed_at IS NULL`, [id]);
+  }
+
+  // ---- lane waiters ----
+  async upsertWaiter(w: NewWaiter, id: string, nowMs: number): Promise<{ id: string; refreshed: boolean; wakeCount: number }> {
+    const vals = [w.companyId, w.issueId, w.purpose, w.issueIdentifier, w.agentId, w.dataClass, w.reviews, JSON.stringify(w.judged), w.limited.join(',') || null, w.requestedAgent, w.requestedModel, iso(nowMs)];
+    const refresh = async () => {
+      const n = await this.db.execute(
+        `UPDATE ${NS}.lane_waiter SET issue_identifier=$4, agent_id=$5, data_class=$6, reviews=$7, judged=$8, limited=$9, requested_agent=$10, requested_model=$11, updated_at=$12, woken_at=NULL
+         WHERE company_id=$1 AND issue_id=$2 AND purpose=$3 AND closed_at IS NULL`, vals);
+      if (!n.rowCount) return null;
+      const rows = await this.db.query(`SELECT id, wake_count FROM ${NS}.lane_waiter WHERE company_id=$1 AND issue_id=$2 AND purpose=$3 AND closed_at IS NULL`, [w.companyId, w.issueId, w.purpose]);
+      return rows[0] ? { id: String(rows[0].id), refreshed: true, wakeCount: Number(rows[0].wake_count ?? 0) } : null;
+    };
+    const hit = await refresh();
+    if (hit) return hit;
+    try {
+      await this.db.execute(
+        `INSERT INTO ${NS}.lane_waiter (id,company_id,issue_id,purpose,issue_identifier,agent_id,data_class,reviews,judged,limited,requested_agent,requested_model,created_at,updated_at,expires_at,wake_count)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13,$14,0)`, [id, ...vals, iso(w.expiresAt)]);
+      return { id, refreshed: false, wakeCount: 0 };
+    } catch (e) {
+      // A concurrent refusal for the same task and purpose won the unique index; update that one.
+      const again = await refresh();
+      if (again) return again;
+      throw e;
+    }
+  }
+  async listWaiters(companyId: string | undefined, o: { open?: boolean } = {}): Promise<WaiterRow[]> {
+    const where: string[] = []; const params: unknown[] = [];
+    if (companyId) { params.push(companyId); where.push(`company_id=$${params.length}`); }
+    if (o.open) where.push('closed_at IS NULL');
+    const rows = await this.db.query(`SELECT * FROM ${NS}.lane_waiter ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at, id`, params);
+    return rows.map(waiterFromRow);
+  }
+  async markWaiterWoken(id: string, nowMs: number, count: number): Promise<boolean> {
+    const n = await this.db.execute(
+      `UPDATE ${NS}.lane_waiter SET woken_at=$2, wake_count=wake_count+1 WHERE id=$1::uuid AND closed_at IS NULL AND wake_count=$3`, [id, iso(nowMs), count]);
+    return n.rowCount > 0;
+  }
+  async clearWaiterWoken(id: string): Promise<void> {
+    await this.db.execute(`UPDATE ${NS}.lane_waiter SET woken_at=NULL WHERE id=$1::uuid AND closed_at IS NULL`, [id]);
+  }
+  async closeWaiter(id: string, reason: string, nowMs: number): Promise<boolean> {
+    const n = await this.db.execute(`UPDATE ${NS}.lane_waiter SET closed_at=$2, close_reason=$3 WHERE id=$1::uuid AND closed_at IS NULL`, [id, iso(nowMs), reason]);
+    return n.rowCount > 0;
+  }
+  async closeWaitersFor(companyId: string, issueId: string, purpose: string, reason: string, nowMs: number): Promise<number> {
+    const n = await this.db.execute(
+      `UPDATE ${NS}.lane_waiter SET closed_at=$4, close_reason=$5 WHERE company_id=$1 AND issue_id=$2 AND purpose=$3 AND closed_at IS NULL`, [companyId, issueId, purpose, iso(nowMs), reason]);
+    return n.rowCount;
   }
 }

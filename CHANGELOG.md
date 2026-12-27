@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- **Lane waitlist.** A launch refused for lack of room (auto finding every allowed lane busy or the daily limit used; an explicit model with no free lane, a full cap or a used-up daily limit while nothing else that fits has room) now leaves a waiter, one per task and purpose, and the refusal ends with "Queued: the Orca plugin will wake you on this task when a <role> lane frees (or the daily limit resets). Don't poll or retry before then." Policy refusals (data rule, allowlist and roles, independence and review rules, no lanes for the role, no lane for the model, backup-only lanes, nothing allowed) never queue.
+- The minute job wakes the oldest waiter a launch would now succeed for, using the launch's own auto-pick, with "An Orca <role> lane is free now: launch again with orca_worker_launch, leaving out agent and model." (key `orca-lane-free:<waiterId>:<attempt>`), acting for the agent that was refused. A woken waiter softly holds its lane for 10 minutes so one free lane wakes one waiter; at most 3 wakes, then `gave_up`. Waiters close on a launch for the same task and purpose (`launched`), when the task is done or cancelled (`issue_closed`) and after 6 hours (`expired`).
+- `orca_lanes`, the `lanes-status` handler and the lanes page show how many tasks wait per role and the oldest wait.
+- Migration 005: table `lane_waiter`. Store: `upsertWaiter`, `listWaiters`, `markWaiterWoken`, `clearWaiterWoken`, `closeWaiter`, `closeWaitersFor`. `autoPick` refusals carry `waits` (room vs policy). Manifest: tool and job descriptions only. No new capabilities.
+
 ## 0.7.1
 
 - `limited` on `orca_worker_launch` and `orca_lanes`: provider ids the caller reports as usage-limited (for example `["anthropic"]` after a Claude usage limit). Their models count as not allowed, so a backup lane can open (QA or security on Codex when Claude is limited).
