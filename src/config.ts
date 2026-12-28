@@ -73,6 +73,10 @@ export interface Settings {
   /** Files the model catalog reads (read only). */
   opencodeConfigPath: string;
   codexConfigPath: string;
+  /** Host status file of the Codex guard (read only; default in limits.ts). */
+  limitsFilePath: string;
+  /** Last Claude subscription reading the user typed in (null: none). Times are epoch ms. */
+  claudeReading: { percent: number; at: number; resetsAt: number | null } | null;
 }
 
 export const mkey = (agent: string, model: string): string => `${agent}:${model}`;
@@ -144,6 +148,8 @@ export const DEFAULTS: Settings = {
   keepSessionPatterns: ['bot:', 'healthcheck'],
   opencodeConfigPath: '',
   codexConfigPath: '',
+  limitsFilePath: '',
+  claudeReading: null,
 };
 
 // ---- parsing ----------------------------------------------------------------------------------------------------
@@ -234,6 +240,15 @@ function fromLegacy(r: Record<string, unknown>): { providers: Provider[]; models
   return { providers, models };
 }
 
+function parseReading(v: unknown): Settings['claudeReading'] {
+  const o = obj(v);
+  if (!o) return null;
+  const when = (x: unknown): number | null => { const n = typeof x === 'number' ? x : typeof x === 'string' ? Date.parse(x) : NaN; return Number.isFinite(n) ? n : null; };
+  const at = when(o.at);
+  if (typeof o.percent !== 'number' || !Number.isFinite(o.percent) || o.percent < 0 || o.percent > 100 || at === null) return null;
+  return { percent: o.percent, at, resetsAt: when(o.resetsAt) };
+}
+
 export function parseSettings(raw: unknown): Settings {
   const r = obj(raw) ?? {};
   const legacy = r.models === undefined ? fromLegacy(r) : null;
@@ -259,6 +274,8 @@ export function parseSettings(raw: unknown): Settings {
     keepSessionPatterns: strs(r.keepSessionPatterns) ?? DEFAULTS.keepSessionPatterns,
     opencodeConfigPath: text(r.opencodeConfigPath, ''),
     codexConfigPath: text(r.codexConfigPath, ''),
+    limitsFilePath: text(r.limitsFilePath, ''),
+    claudeReading: parseReading(r.claudeReading),
   };
 }
 

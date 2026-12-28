@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.9.1",
+  "version": "0.10.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -203,7 +203,9 @@
           },
           "limited": {
             "type": "array",
-            "items": { "type": "string" },
+            "items": {
+              "type": "string"
+            },
             "description": "Provider ids that are usage-limited right now (for example [\"anthropic\"] after a Claude usage limit). Their models are treated as not allowed for this launch, which can open a backup lane."
           }
         }
@@ -325,7 +327,9 @@
           },
           "limited": {
             "type": "array",
-            "items": { "type": "string" },
+            "items": {
+              "type": "string"
+            },
             "description": "Provider ids that are usage-limited right now (for example [\"anthropic\"] after a Claude usage limit). Their models are treated as not allowed for this launch, which can open a backup lane."
           }
         }
@@ -748,6 +752,40 @@
           "bot:",
           "healthcheck"
         ]
+      },
+      "limitsFilePath": {
+        "type": "string",
+        "title": "Host status file of the Codex guard the Orca bridge page reads (default: /home/paperclip/.local/state/codex-guard/limits.json)"
+      },
+      "claudeReading": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "title": "Last Claude subscription reading (percent used, when read, when the window resets)",
+        "additionalProperties": false,
+        "properties": {
+          "percent": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "at": {
+            "type": [
+              "string",
+              "number"
+            ],
+            "description": "ISO time of the reading"
+          },
+          "resetsAt": {
+            "type": [
+              "string",
+              "number",
+              "null"
+            ],
+            "description": "ISO time the window resets (optional)"
+          }
+        }
       }
     }
   },

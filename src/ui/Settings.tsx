@@ -270,6 +270,36 @@ function RulesCard({ s, set }: { s: Draft; set: (f: (d: Draft) => Draft) => void
   );
 }
 
+const isoMin = (ms: number | null) => (ms === null ? '' : new Date(ms).toISOString().slice(0, 16).replace('T', ' '));
+const parseUtc = (v: string): number | null => { const n = Date.parse(`${v.trim().replace(' ', 'T')}${/Z|[+-]\d\d:?\d\d$/.test(v.trim()) ? '' : 'Z'}`); return v.trim() && Number.isFinite(n) ? n : null; };
+
+/** Time typed as UTC; kept as text while typing and applied on blur. */
+function UtcField({ value, label, onCommit }: { value: number | null; label: string; onCommit: (ms: number | null) => void }) {
+  const [text, setText] = useState(isoMin(value));
+  useEffect(() => setText(isoMin(value)), [value]);
+  return <input type="text" value={text} placeholder="YYYY-MM-DD HH:MM" aria-label={label} style={{ width: 170 }} onChange={(e) => setText(e.target.value)}
+    onBlur={() => { const n = parseUtc(text); if (n !== null || !text.trim()) onCommit(n); else setText(isoMin(value)); }} />;
+}
+
+function ClaudeReadingCard({ s, set }: { s: Draft; set: (f: (d: Draft) => Draft) => void }) {
+  const r = s.claudeReading;
+  const put = (patch: Partial<NonNullable<Settings['claudeReading']>>) => set((d) => ({ ...d, claudeReading: { percent: 0, at: Date.now(), resetsAt: null, ...(d.claudeReading ?? {}), ...patch } }));
+  return (
+    <section className="card" aria-labelledby="orca-claude-reading">
+      <h3 id="orca-claude-reading">Claude subscription reading</h3>
+      <p className="hint">Claude gives no usage figure the plugin can read, so type the last one you saw (times in UTC). The Orca bridge page shows it with its age and the Sonnet launches since. Clear it to hide the line.</p>
+      <div className="row">
+        <label className="row">Used <input type="number" min={0} max={100} step={1} value={r?.percent ?? ''} aria-label="Claude subscription used, percent" style={{ width: 70 }}
+          onChange={(e) => { const n = Number(e.target.value); if (e.target.value === '') set((d) => ({ ...d, claudeReading: null })); else if (Number.isFinite(n)) put({ percent: Math.min(100, Math.max(0, n)) }); }} /> %</label>
+        <label className="row">read at <UtcField value={r?.at ?? null} label="Claude reading taken at (UTC)" onCommit={(ms) => { if (ms !== null) put({ at: ms }); }} /></label>
+        <button type="button" className="btn small" onClick={() => put({ at: Date.now() })}>Now</button>
+        <label className="row">resets at <UtcField value={r?.resetsAt ?? null} label="Claude window resets at (UTC)" onCommit={(ms) => put({ resetsAt: ms })} /></label>
+        <button type="button" className="btn small" disabled={!r} onClick={() => set((d) => ({ ...d, claudeReading: null }))}>Clear</button>
+      </div>
+    </section>
+  );
+}
+
 function CleanupCard({ s, set }: { s: Draft; set: (f: (d: Draft) => Draft) => void }) {
   return (
     <section className="card" aria-labelledby="orca-clean">
@@ -336,6 +366,7 @@ export function OrcaSettings({ context }: PluginPageProps) {
       <LanesCard s={draft} catalog={catalogQuery.data ?? undefined} set={set} />
       <RoleLanesCards s={draft} set={set} say={(text) => setStatus({ tone: 'info', text })} />
       <RulesCard s={draft} set={set} />
+      <ClaudeReadingCard s={draft} set={set} />
       <CleanupCard s={draft} set={set} />
     </section>
   );
@@ -343,7 +374,7 @@ export function OrcaSettings({ context }: PluginPageProps) {
 
 /** Reset keeps the settings that are not on this page. */
 function pickKeep(d: Settings): Partial<Settings> {
-  return { orcaCliPath: d.orcaCliPath, orcaHome: d.orcaHome, finishedAfterChecks: d.finishedAfterChecks, expiryHours: d.expiryHours, cliFailureAlertAfter: d.cliFailureAlertAfter, mainBranches: d.mainBranches, opencodeConfigPath: d.opencodeConfigPath, codexConfigPath: d.codexConfigPath };
+  return { orcaCliPath: d.orcaCliPath, orcaHome: d.orcaHome, finishedAfterChecks: d.finishedAfterChecks, expiryHours: d.expiryHours, cliFailureAlertAfter: d.cliFailureAlertAfter, mainBranches: d.mainBranches, opencodeConfigPath: d.opencodeConfigPath, codexConfigPath: d.codexConfigPath, limitsFilePath: d.limitsFilePath, claudeReading: d.claudeReading };
 }
 
 /** The instance page: the rules live in each company's settings. */

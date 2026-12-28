@@ -1,6 +1,7 @@
 // Main-menu entry and the lanes page: active Orca workers per role and per model lane for the current company.
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { usePluginData, useHostLocation, useHostNavigation, type PluginPageProps, type PluginSidebarProps } from '@paperclipai/plugin-sdk/ui';
+import type { LimitsStatus } from '../limits.ts';
 import type { DailyLimitStatus, LaneStatus, LanesStatus, RoleCount, RoleKey, RoleLaneStatus } from '../lanes.ts';
 import type { GroupStat, HistoryRange, LanesHistory } from '../history.ts';
 import { css } from './style.ts';
@@ -127,6 +128,95 @@ function DailySection({ daily, resetsAt, at }: { daily: DailyLimitStatus[]; rese
           </table>
         </div>
       )}
+    </section>
+  );
+}
+
+const ageText = (ms: number) => (ms < 90_000 ? 'just now' : `${duration(ms)} ago`);
+const pc = (v: number | null, d = 1) => (v === null ? 'unknown' : `${num(v, d)}%`);
+
+function LimitsSection({ limits, daily, at }: { limits: LimitsStatus; daily: DailyLimitStatus[]; at: number }) {
+  const f = limits.file;
+  const cx = f.state === 'ok' ? f.codex : null;
+  const capped = daily.filter((d) => d.limit !== null);
+  const c = limits.claude;
+  return (
+    <section className="card" aria-labelledby="orca-limits">
+      <h3 id="orca-limits">Subscription limits</h3>
+      <p className="hint">Exact = counted by the plugin. Estimate = worked out from token use on the host or typed in by hand; neither is a figure the vendor reports.</p>
+
+      <h4>Exact, from OmniRoute</h4>
+      {f.state !== 'ok' && <p className="muted">Not available: the host status file is {f.state === 'stale' ? 'out of date' : f.state}.</p>}
+      {f.state === 'ok' && (!f.omniroute || f.omniroute.keys.length === 0) && <p className="muted">{f.omniroute?.error ? `OmniRoute did not answer on the host (${f.omniroute.error}).` : 'The host status file has no OmniRoute section.'}</p>}
+      {f.state === 'ok' && f.omniroute?.keys.map((k) => (
+        <div key={k.label}>
+          <p className="hint">Key <code>{k.label}</code> (Orca workers): spent today ${k.dailyUsd === null ? '?' : num(k.dailyUsd, 2)}, this month ${k.monthlyUsd === null ? '?' : num(k.monthlyUsd, 0)}{k.budgetPercent !== null ? `, ${num(k.budgetPercent, 0)}% of its budget` : ' (no budget set)'}. The quota below is the shared upstream account, so it includes Paperclip agents.</p>
+          {k.quotas.length === 0 ? <p className="muted">No quota for Codex or Claude is shared with this key.</p> : (
+            <div className="scroll">
+              <table>
+                <caption className="sr">Upstream subscription quota reported by OmniRoute</caption>
+                <thead><tr><th scope="col">Account</th><th scope="col">Window</th><th scope="col" className="num">Used</th><th scope="col">Resets (UTC)</th></tr></thead>
+                <tbody>{k.quotas.flatMap((q) => q.windows.map((w) => (
+                  <tr key={`${q.provider}:${w.name}`}><th scope="row" style={{ fontWeight: 500, color: 'var(--foreground)' }}>{q.provider === 'codex' ? 'Codex' : q.provider}{q.plan ? ` (${q.plan.replace(/_/g, ' ')})` : ''}</th><td>{w.name}</td>
+                    <td className="num">{pc(w.usedPercent, 0)}</td><td>{w.resetAt === null ? '' : new Date(w.resetAt).toISOString().slice(0, 16).replace('T', ' ')}</td></tr>
+                )))}</tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ))}
+
+      <h4>Codex (OpenAI), our own estimate</h4>
+      {f.state === 'missing' && <p className="muted">No Codex estimate: the host status file was not found.</p>}
+      {f.state === 'unreadable' && <p className="muted">No Codex estimate: the host status file could not be read ({f.error}).</p>}
+      {f.state === 'stale' && <p className="muted">No Codex estimate: the host status file is out of date (written {ageText(f.ageMs)}, at {clock(f.at)}). The host timer may have stopped.</p>}
+      {f.state === 'ok' && !cx && <p className="muted">The host status file has no Codex section.</p>}
+      {cx && (
+        <>
+          <div className="scroll">
+            <table>
+              <caption className="sr">Codex subscription estimate</caption>
+              <tbody>
+                <tr><th scope="row" style={{ fontWeight: 500, color: 'var(--foreground)' }}>Used since window start (estimate)</th><td className="num">{pc(cx.estPercent)}</td><td className="muted">{cx.windowStart ? `window from ${cx.windowStart.slice(0, 16).replace('T', ' ')} UTC` : ''}</td></tr>
+                <tr><th scope="row" style={{ fontWeight: 500, color: 'var(--foreground)' }}>Orca today (estimate)</th><td className="num"><span className={cx.orcaCapTripped ? 'full' : undefined}>{pc(cx.orcaTodayPercent)}{cx.orcaDailyCap !== null ? ` of ${num(cx.orcaDailyCap, 0)}%` : ''}</span></td>
+                  <td className="muted">{cx.orcaCapTripped ? 'Orca cap reached: Codex lanes are off until 00:00 UTC' : cx.orcaCapTripped === false ? 'under the Orca cap' : ''}</td></tr>
+                <tr><th scope="row" style={{ fontWeight: 500, color: 'var(--foreground)' }}>Overall guard</th><td className="num">{cx.guardEnabled === null ? 'unknown' : cx.guardEnabled ? 'on' : 'off'}{cx.guardBudgetPercent !== null ? `, stops at ${num(cx.guardBudgetPercent, 0)}%` : ''}</td>
+                  <td className="muted">{cx.guardTrippedAt ? `tripped ${cx.guardTrippedAt.slice(0, 16).replace('T', ' ')} UTC` : 'not tripped'}</td></tr>
+                <tr><th scope="row" style={{ fontWeight: 500, color: 'var(--foreground)' }}>Burn rate (estimate)</th><td className="num">{cx.ratePerHour === null ? 'unknown' : `${num(cx.ratePerHour, 2)}%/h`}</td><td className="muted" /></tr>
+              </tbody>
+            </table>
+          </div>
+          <p className="hint">Estimate from token use, updated {f.state === 'ok' ? `${clock(f.at)} (${ageText(f.ageMs)})` : ''}. Paperclip agents count in the overall figure, not in the Orca figure.</p>
+        </>
+      )}
+
+      <h4>Claude (Anthropic)</h4>
+      <p className="hint">OmniRoute does not report the Claude subscription: Orca's Claude workers sign in to claude.ai directly, and OmniRoute's only Anthropic connection is an API key.</p>
+      {c
+        ? (
+          <p>
+            Last reading (typed in, not live): <strong>{num(c.percent, 0)}%</strong> used, read {clock(c.at)} on {new Date(c.at).toISOString().slice(5, 10)} ({ageText(Math.max(0, at - c.at))}).
+            {c.resetsAt !== null && <> Resets {new Date(c.resetsAt).toISOString().slice(0, 16).replace('T', ' ')} UTC.</>}
+            {' '}Sonnet workers launched by the plugin since then: <strong>{c.sonnetSince}</strong>.
+          </p>
+        )
+        : <p className="muted">No Claude reading set. Claude shows no usage figure the plugin can read; enter the last one in the company settings.</p>}
+
+      <h4>Capped launches today (exact)</h4>
+      {capped.length === 0
+        ? <p className="muted">No daily launch limits are set.</p>
+        : (
+          <div className="scroll">
+            <table>
+              <caption className="sr">Launches today against the daily limits</caption>
+              <thead><tr><th scope="col">Provider</th><th scope="col">Role</th><th scope="col" className="num">Today / limit</th></tr></thead>
+              <tbody>{capped.map((d) => {
+                const full = d.used >= (d.limit ?? Infinity);
+                return <tr key={`${d.provider}:${d.role}`}><th scope="row" style={{ fontWeight: 500, color: 'var(--foreground)' }}>{d.providerName}</th><td>{d.label}</td><td className="num"><span className={full ? 'full' : undefined}>{d.used} / {d.limit}</span>{full && <span className="sr"> limit reached</span>}</td></tr>;
+              })}</tbody>
+            </table>
+          </div>
+        )}
     </section>
   );
 }
@@ -344,6 +434,7 @@ export function OrcaLanesPage({ context }: PluginPageProps) {
 
           {d.roleLanes && <RoleLanesSection roleLanes={d.roleLanes} cliOk={d.cli.ok} nav={nav} />}
           <DailySection daily={d.daily} resetsAt={d.dailyResetsAt} at={d.generatedAt} />
+          {d.limits && <LimitsSection limits={d.limits} daily={d.daily} at={d.generatedAt} />}
 
           <section className="card" aria-labelledby="orca-workers">
             <h3 id="orca-workers">{d.cli.ok ? 'Active workers' : 'Open workers (state unknown)'}</h3>

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.0
+
+- **Subscription limits on the Orca bridge page.** A new card shows, per provider: Codex estimate from the host status file (`limits.json`, read only, written by the host's Codex guard timer): used since the window start, Orca's share today against its daily cap and whether it tripped, the overall guard state, burn rate and the file's age. A missing, unreadable or older-than-30-minutes file shows a note instead of numbers. Claude: the last reading typed into the company settings (new `claudeReading`: percent, read at, resets at) with its age and the Sonnet launches since; nothing is shown as live because no source exists. Capped launches today (exact) repeat the daily-limit counts. New settings `claudeReading` and `limitsFilePath` (optional path override). No new capabilities.
+
 ## 0.9.0
 
 - **A finished worker with no result fails instead of counting as done.** OpenCode (`omniroute/nvidia-free`) workers that hit OmniRoute's HTTP 503 "upstream concurrency capacity" ended `done` with nothing readable (`agent read`: `agent_no_transcript`; empty or progress-only last message), the plugin reported "Orca worker finished" and marked them collected, and agents relaunched reviews blindly. When a watch fires the plugin now reads each done worker's rendered terminal screen (`terminal read --screen`) and, when the last message is empty, its transcript. A screen ending with an `Error:` block fails the worker as `provider_error` (provider, capacity, rate limit, quota, 429/5xx) or `no_result`; no last message and no transcript is `no_result`. A failed worker: watch outcome and worker close reason `provider_error`/`no_result`, a "**Orca worker produced no result**" comment quoting the error with "relaunch (lane picker will choose) or wait", wake reason `orca_worker_no_result`, terminal closed (lane free), not counted toward daily limits. A CLI error reading the screen never fails a worker by itself.

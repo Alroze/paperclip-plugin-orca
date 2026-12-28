@@ -6,6 +6,7 @@ import type { OrcaAgent } from './orca.ts';
 import type { OrcaService } from './service.ts';
 import type { WaiterRow, WorkerRow } from './store.ts';
 import { waitingByRole } from './waitlist.ts';
+import { limitsStatus, type LimitsStatus } from './limits.ts';
 
 export type RoleKey = Role | 'none';
 export const ROLE_LABELS: Record<RoleKey, string> = {
@@ -74,6 +75,8 @@ export interface LanesStatus {
   dailyResetsAt: number;
   /** Active workers when the CLI answered; every open worker (state unknown) when it did not. Longest running first. */
   workers: WorkerStatus[];
+  /** Subscription limits: host status file (estimate) and the user's last Claude reading. */
+  limits: LimitsStatus;
 }
 
 const err = (e: unknown) => String(e instanceof Error ? e.message : e).slice(0, 300);
@@ -89,11 +92,12 @@ export async function lanesStatus(svc: OrcaService, companyId: string): Promise<
   let agents: OrcaAgent[] | null = null;
   let cliError: string | null = null;
   try { agents = await d.cli(s).list(); } catch (e) { cliError = err(e); }
-  return summarise(s, companyId, open, agents, cliError, now, today, waiters);
+  const limits = await limitsStatus(s, now, (since) => d.store.listWorkers(companyId, { launchedSince: since }));
+  return { ...summarise(s, companyId, open, agents, cliError, now, today, waiters), limits };
 }
 
 /** Pure part of lanesStatus. agents null = the CLI failed: open counts only, active unknown. */
-export function summarise(s: Settings, companyId: string, open: WorkerRow[], agents: OrcaAgent[] | null, cliError: string | null, now: number, today: WorkerRow[] = [], waiters: WaiterRow[] = []): LanesStatus {
+export function summarise(s: Settings, companyId: string, open: WorkerRow[], agents: OrcaAgent[] | null, cliError: string | null, now: number, today: WorkerRow[] = [], waiters: WaiterRow[] = []): Omit<LanesStatus, 'limits'> {
   const ok = agents !== null;
   const list = agents ?? [];
   const activeOf = (w: WorkerRow): boolean | null => (ok ? isRunning(w, list, now) : null);

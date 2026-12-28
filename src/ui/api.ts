@@ -36,5 +36,7 @@ export async function saveSettings(companyId: string, s: Settings): Promise<void
   });
   // No lanes key means "not set": each model's maxConcurrent caps it.
   if (s.lanes) next.lanes = s.lanes; else delete next.lanes;
+  if (s.claudeReading) next.claudeReading = { percent: s.claudeReading.percent, at: new Date(s.claudeReading.at).toISOString(), ...(s.claudeReading.resetsAt !== null ? { resetsAt: new Date(s.claudeReading.resetsAt).toISOString() } : {}) };
+  else delete next.claudeReading;
   await call('POST', `/plugins/${PLUGIN_KEY}/config`, { companyId, configJson: next });
 }
