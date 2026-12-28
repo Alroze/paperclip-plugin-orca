@@ -289,3 +289,16 @@ describe('model catalog', () => {
     assert.throws(() => parseOpencode('nope'));
   });
 });
+
+describe('fallback reviewer and sensitive data', () => {
+  test('sensitive QA of OpenAI + Anthropic work: a never-sensitive model does not block the Sonnet fallback', async () => {
+    const { independenceCheck } = await import('../src/policy.ts');
+    const s: Settings = { ...DEFAULTS, models: DEFAULTS.models.map((m) => m.model === 'omniroute/nvidia-free' ? { ...m, roles: ['implement', 'review', 'qa'], sensitive: 'never' as const } : m.model === 'omniroute/strata-qwen4' ? { ...m, roles: [] } : m) };
+    const impls = [{ agent: 'codex', model: 'codex-smart', provider: 'openai' }, { agent: 'claude', model: 'claude-haiku-5-5', provider: 'anthropic' }];
+    const sens = independenceCheck(s, 'qa', 'claude', 'claude-sonnet-5-6', impls as never, 'ALR-1', undefined, 'sensitive');
+    assert.equal(sens.ok, true);
+    assert.match((sens as { fallback?: string }).fallback ?? '', /fallback reviewer claude-sonnet-5-6 was used/);
+    const code = independenceCheck(s, 'qa', 'claude', 'claude-sonnet-5-6', impls as never, 'ALR-1', undefined, 'code');
+    assert.equal(code.ok, false, 'code-only work still goes to the independent nvidia-free reviewer');
+  });
+});

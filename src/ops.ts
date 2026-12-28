@@ -180,7 +180,7 @@ export class Ops {
         if (!verdict.ok) return fail(verdict.error);
         independence = verdict.fallback;
       } else {
-        const verdict = independenceCheck(s, role, agent, model, found.implementers, found.label, room);
+        const verdict = independenceCheck(s, role, agent, model, found.implementers, found.label, room, data);
         if (!verdict.ok) return fail(verdict.error);
         independence = verdict.fallback
           ?? (found.implementers.length

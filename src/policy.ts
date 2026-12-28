@@ -88,25 +88,27 @@ export function allowedFor(s: Settings, purpose: Role, data: string, judged: Jud
   const eligible = eligibleReviewers(s, purpose, impls).filter(base);
   if (eligible.length) return eligible;
   const banned = new Set(impls.map((i) => i.provider));
-  const anyIndependent = s.models.some((m) => rolesOf(s, m).includes(purpose) && !banned.has(m.provider));
+  const anyIndependent = s.models.some((m) => base(m) && !banned.has(m.provider));
   const sameModel = f && impls.some((i) => i.agent === f.agent && matches(f.model, i.model));
   return !anyIndependent && f && !sameModel && base(f) ? [f] : [];
 }
 
 /** room (from the launch path): the allowed list names only models (or free lanes) with room now, and a busy fallback reviewer means the work waits. */
-export function independenceCheck(s: Settings, purpose: Role, agent: string, model: string, implementers: Implementer[], taskLabel: string, room?: Room):
+export function independenceCheck(s: Settings, purpose: Role, agent: string, model: string, implementers: Implementer[], taskLabel: string, room?: Room, data?: string):
   { ok: true; fallback?: string } | { ok: false; error: string } {
   if (!implementers.length) return { ok: true };
   const entry = entriesFor(s, agent, model)[0];
   const clash = implementers.find((i) => mkey(i.agent, i.model) === mkey(agent, model) || (entry && i.provider === entry.provider));
-  const eligible = eligibleReviewers(s, purpose, implementers);
+  // A model that may never see sensitive data is no reviewer for sensitive work, so it neither counts as eligible nor blocks the fallback.
+  const dataOk = (m: ModelEntry) => data !== 'sensitive' || !entriesFor(s, m.agent, m.model).some((e) => e.sensitive === 'never');
+  const eligible = eligibleReviewers(s, purpose, implementers).filter(dataOk);
   const list = room ? room.render(eligible) : eligible.map((m) => `${m.model} (${m.agent})`).join(', ');
   const allowedNow = !clash && eligible.some((m) => matches(m.model, model) && m.agent === agent);
   if (allowedNow) return { ok: true };
   // No listed model is independent of every implementer: the fallback reviewer may judge it, unless it wrote part of the work itself.
   // "Independent" here ignores the review rules: a narrow rule is a settings problem, not a reason for the fallback.
   const banned = new Set(implementers.map((i) => i.provider));
-  const anyIndependent = s.models.some((m) => rolesOf(s, m).includes(purpose) && !banned.has(m.provider));
+  const anyIndependent = s.models.some((m) => rolesOf(s, m).includes(purpose) && dataOk(m) && !banned.has(m.provider));
   const f = fallbackReviewer(s);
   if (!eligible.length && !anyIndependent && f) {
     const sameModel = implementers.find((i) => i.agent === f.agent && matches(f.model, i.model));
