@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.11.0",
+  "version": "0.11.1",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -823,6 +823,13 @@
         "id": "orca-issue-tab",
         "displayName": "Orca",
         "exportName": "OrcaIssueTab",
+        "entityTypes": ["issue"]
+      },
+      {
+        "type": "taskDetailView",
+        "id": "orca-issue-panel",
+        "displayName": "Orca",
+        "exportName": "OrcaIssuePanel",
         "entityTypes": ["issue"]
       }
     ]

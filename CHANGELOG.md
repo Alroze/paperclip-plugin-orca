@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.1
+
+- **Orca panel in the task header for the chat layout.** The default task layout hides the tab strip, so the 0.11.0 tab was not visible. A second slot (`taskDetailView`, "Orca") shows a one-line summary at the top of every task (for example "Orca · 2 working · 12 finished · Development lane 2"), collapsed by default; "Show" expands the same sections as the tab (active workers, history limited to the newest 10 with a note about the rest, reviews). Open or closed is remembered per browser. It refreshes every 20 seconds only while the browser tab is visible. A task without Orca work shows one muted line; a task the plugin cannot read shows nothing. The tab stays for the classic layout. No new capabilities.
+
 ## 0.11.0
 
 - **"Orca" tab on the task page.** A read-only tab shows the Orca work of the task: counts of active and finished workers and the lanes in use; active workers (purpose, model and provider, lane, start and elapsed time, Orca or watch status, worktree, terminal or session); history of the last 50 finished workers (outcome such as collected, closed by the agent, no result, provider error, timed out, replaced, gone; duration; model); and review links in both directions (another task's worker reviewing this task, or this task's worker reviewing another) with the reviewer model, so independence is visible. Refreshes every 20 seconds. The plugin does not store worker messages or verdicts, so none are shown. Keys and tokens are redacted from every text field. A task the plugin cannot read shows nothing.
