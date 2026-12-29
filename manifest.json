@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.12.0",
+  "version": "0.13.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -12,6 +12,7 @@
     "agent.tools.register",
     "jobs.schedule",
     "issues.read",
+    "agents.read",
     "issue.comments.create",
     "issues.wakeup",
     "database.namespace.read",
@@ -364,6 +365,78 @@
           "worktree": {
             "type": "string",
             "description": "Worktree path."
+          }
+        }
+      }
+    },
+    {
+      "name": "orca_capacity_status",
+      "displayName": "Capacity status",
+      "description": "Read only, any agent. One compact snapshot to decide whether capacity needs tuning: per Paperclip agent (name, max concurrent runs, tasks in progress as 'running', tasks waiting (todo) as 'queued', age of the oldest waiting task); per Orca role (lanes per model, active and open workers, launches waitlisted for a lane); Codex weekly usage percent and reset time; and the bounds the adjust tools enforce. Agent running and queued are task counts, not heartbeat runs (the host does not expose those to plugins).",
+      "parametersSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
+    },
+    {
+      "name": "orca_lanes_adjust",
+      "displayName": "Adjust Orca lanes (CEO)",
+      "description": "CEO only; anyone else is refused. Adds or removes Orca lanes of one role for one model, to tune capacity. Only models already in the Orca model list whose id starts with omniroute/orca- can be used; it never adds models or providers and never changes roles, sensitivity, review rules or fallback. Bounds: at most 2 lanes per call; per model per role at most 10 (implement), 6 (review), 4 (qa), 4 (security), 2 (plan) unless the board changed them; a role never drops below 1 lane; the model's maxConcurrent may only be raised, up to the number of its lanes and at most 12. Refused when role lanes are not set, the model is not an orca-* model, the model does not have the role, or a bound is exceeded. Requires reason (at least 10 characters) and issueId; the change and reason are posted as a comment on that task and kept in an audit log shown on the Orca bridge page.",
+      "parametersSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "role",
+          "action",
+          "model",
+          "reason",
+          "issueId"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "implement",
+              "review",
+              "qa",
+              "security",
+              "plan"
+            ],
+            "description": "Role whose lanes change."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "remove"
+            ],
+            "description": "Add lanes, or remove lanes (the last lanes of that model in the role)."
+          },
+          "model": {
+            "type": "string",
+            "description": "An omniroute/orca-* model from the Orca model list, as agent:model (opencode:omniroute/orca-...) or the bare model id."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2,
+            "description": "How many lanes (default 1, at most 2)."
+          },
+          "maxConcurrent": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12,
+            "description": "Optional: raise the model's maxConcurrent to this value (only up, within its lane count)."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 10,
+            "description": "Why, at least 10 characters."
+          },
+          "issueId": {
+            "type": "string",
+            "description": "Task (ALR-123 or UUID) where the change is recorded."
           }
         }
       }
@@ -801,6 +874,76 @@
             "description": "ISO time the window resets (optional)"
           }
         }
+      },
+      "capacityAgentIds": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "title": "Agent ids allowed to use the capacity adjust tools (default: the CEO)",
+        "default": [
+          "32a7a900-95e8-40cf-8ec7-f6667f4cf095"
+        ]
+      },
+      "capacityLaneCaps": {
+        "type": "object",
+        "title": "Most lanes of one model per role for orca_lanes_adjust",
+        "additionalProperties": false,
+        "properties": {
+          "implement": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "review": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "qa": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "security": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "plan": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        "default": {
+          "implement": 10,
+          "review": 6,
+          "qa": 4,
+          "security": 4,
+          "plan": 2
+        }
+      },
+      "capacityMaxConcurrentCap": {
+        "type": "integer",
+        "title": "Highest maxConcurrent orca_lanes_adjust may set",
+        "minimum": 1,
+        "maximum": 50,
+        "default": 12
+      },
+      "capacityDeveloperRunsCap": {
+        "type": "integer",
+        "title": "Highest max concurrent runs for the Developer agent",
+        "minimum": 1,
+        "maximum": 20,
+        "default": 6
+      },
+      "capacityOtherRunsCap": {
+        "type": "integer",
+        "title": "Highest max concurrent runs for every other agent",
+        "minimum": 1,
+        "maximum": 20,
+        "default": 3
       }
     }
   },
@@ -837,7 +980,9 @@
         "id": "orca-issue-tab",
         "displayName": "Orca",
         "exportName": "OrcaIssueTab",
-        "entityTypes": ["issue"],
+        "entityTypes": [
+          "issue"
+        ],
         "taskSidePanel": {
           "availabilityPath": "/issues/:entityId/orca-available",
           "launcherLabel": "Orca"

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { definePlugin, runWorker, type PluginContext } from '@paperclipai/plugin-sdk';
+import { applyOverlay, type AgentsPort } from './capacity-tools.ts';
 import { DEFAULTS, parseSettings, validateSettings } from './config.ts';
 import { loadCatalog } from './catalog.ts';
 import { makeCli } from './cli.ts';
@@ -28,8 +29,23 @@ export function depsFor(raw: PluginContext): Deps {
   // Job work runs outside a host invocation; withScopeRetry retries the host's "Missing or unknown invocation scope" refusal there.
   const ctx = withScopeRetry(raw);
   const issues = ctx.issues as unknown as ActingIssues;
+  const store = new PgStore({ namespace: raw.db.namespace, query: (s, p) => ctx.db.query(s, p), execute: (s, p) => ctx.db.execute(s, p) });
+  const base = async (companyId?: string) => { try { return parseSettings(await ctx.config.get(companyId)); } catch { return parseSettings({}); } };
+  const agents: AgentsPort = {
+    list: async (companyId) => (await ctx.agents.list({ companyId, limit: 200 })).map((a) => {
+      const n = (a.runtimeConfig as Record<string, any> | undefined)?.heartbeat?.maxConcurrentRuns;
+      return { id: a.id, name: a.name, status: a.status, maxConcurrentRuns: typeof n === 'number' ? n : null };
+    }),
+    load: async (companyId, agentId) => {
+      const [prog, todo] = await Promise.all([ctx.issues.list({ companyId, assigneeAgentId: agentId, status: 'in_progress', limit: 100 }), ctx.issues.list({ companyId, assigneeAgentId: agentId, status: 'todo', limit: 100 })]);
+      const oldest = todo.map((i) => new Date(i.updatedAt ?? i.createdAt).getTime()).filter(Number.isFinite).sort((a, b) => a - b)[0] ?? null;
+      return { inProgress: prog.length, todo: todo.length, oldestTodoAt: oldest };
+    },
+    // No setMaxConcurrentRuns: the host offers plugins no capability that updates an agent's runtime config (see CHANGELOG 0.13.0).
+  };
   return {
-    store: new PgStore({ namespace: raw.db.namespace, query: (s, p) => ctx.db.query(s, p), execute: (s, p) => ctx.db.execute(s, p) }),
+    store,
+    agents,
     issues: {
       get: async (id, companyId, o) => {
         const i = await withActingAgent(o, (acting) => issues.get(id, companyId, acting));
@@ -45,7 +61,13 @@ export function depsFor(raw: PluginContext): Deps {
       },
     },
     // Settings are saved per company; background work must name the company. A refused read gets the defaults.
-    settings: async (companyId) => { try { return parseSettings(await ctx.config.get(companyId)); } catch { return parseSettings({}); } },
+    // Saved settings, with the lanes and caps the CEO tools set on top (ignored once the board saves different lanes or caps).
+    settings: async (companyId) => {
+      const b = await base(companyId);
+      if (!companyId) return b;
+      try { return applyOverlay(b, await store.getCapacityOverlay(companyId)); } catch { return b; }
+    },
+    baseSettings: base,
     cli: (s) => makeCli(s),
     git: () => makeGit(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -74,6 +96,14 @@ export function register(ctx: PluginContext, svc: OrcaService): void {
   ctx.tools.register('orca_workers_list', decl('orca_workers_list'), (p, run) => ops.workersList(p, run));
   ctx.tools.register('orca_lanes', decl('orca_lanes'), (p, run) => ops.lanes(p, run));
   ctx.tools.register('orca_worktree_remove', decl('orca_worktree_remove'), (p, run) => ops.worktreeRemove(p, run));
+  // CEO capacity tools (0.13.0). agent_runs_adjust is implemented in capacity-tools.ts but not registered: the host has no capability to write it.
+  ctx.tools.register('orca_capacity_status', decl('orca_capacity_status'), (p, run) => svc.capacity.status(p, run));
+  ctx.tools.register('orca_lanes_adjust', decl('orca_lanes_adjust'), (p, run) => svc.capacity.lanesAdjust(p, run));
+  // The Orca bridge page's "Capacity changes" section: the last 20 changes.
+  ctx.data.register('capacity-changes', async (p) => {
+    if (typeof p.companyId !== 'string' || !p.companyId) throw new Error('companyId is required');
+    return { changes: await svc.capacity.recentChanges(p.companyId) };
+  });
   // The settings page's dropdowns. The company id is required: background-style calls must name one.
   ctx.data.register('catalog', async (p) => {
     if (typeof p.companyId !== 'string' || !p.companyId) throw new Error('companyId is required');

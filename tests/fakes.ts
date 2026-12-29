@@ -2,7 +2,7 @@ import { DEFAULTS, type Settings } from '../src/config.ts';
 import type { Progress } from '../src/detect.ts';
 import type { OrcaAgent } from '../src/orca.ts';
 import { OrcaService, type Deps, type IssueInfo, type RunCtx } from '../src/service.ts';
-import type { NewWaiter, NewWatch, Store, WaiterRow, WatchRow, WorkerPatch, WorkerQuery, WorkerRow, WorktreeRow } from '../src/store.ts';
+import type { CapacityChangeRow, CapacityOverlay, NewWaiter, NewWatch, Store, WaiterRow, WatchRow, WorkerPatch, WorkerQuery, WorkerRow, WorktreeRow } from '../src/store.ts';
 import type { OrcaCli, TerminalRow, WorktreeRow as OrcaWorktree } from '../src/cli.ts';
 import type { Git } from '../src/git.ts';
 
@@ -103,6 +103,20 @@ export class MemStore implements Store {
     for (const x of this.waiters) if (x.closedAt === null && x.companyId === companyId && x.issueId === issueId && x.purpose === purpose) { x.closedAt = nowMs; x.closeReason = reason; n++; }
     return n;
   }
+
+  overlay = new Map<string, CapacityOverlay>();
+  changes: CapacityChangeRow[] = [];
+  async getCapacityOverlay(companyId: string) { const o = this.overlay.get(companyId); return o ? JSON.parse(JSON.stringify(o)) as CapacityOverlay : null; }
+  async putCapacityOverlay(companyId: string, expected: number, o: Pick<CapacityOverlay, 'baseHash' | 'lanes' | 'maxConcurrent'>, _nowMs?: number) {
+    const cur = this.overlay.get(companyId);
+    if ((cur?.version ?? 0) !== expected) return false;
+    this.overlay.set(companyId, { version: expected + 1, ...JSON.parse(JSON.stringify(o)) });
+    return true;
+  }
+  async insertCapacityChange(c: CapacityChangeRow) { this.changes.push({ ...c }); }
+  async markCapacityCommented(id: string) { const c = this.changes.find((x) => x.id === id); if (c) c.commented = true; }
+  async listCapacityChanges(companyId: string, limit: number) { return this.changes.filter((c) => c.companyId === companyId).sort((a, b) => b.at - a.at).slice(0, limit); }
+  async lastCapacityChange(companyId: string, tool: string, target: string) { return this.changes.filter((c) => c.companyId === companyId && c.tool === tool && c.target === target).sort((a, b) => b.at - a.at)[0] ?? null; }
 }
 
 export const REPO_WT: OrcaWorktree = { path: WORKTREE, repoId: 'repo1', displayName: 'alr744', branch: 'refs/heads/alr744' };

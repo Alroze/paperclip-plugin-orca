@@ -77,7 +77,27 @@ export interface Settings {
   limitsFilePath: string;
   /** Last Claude subscription reading the user typed in (null: none). Times are epoch ms. */
   claudeReading: { percent: number; at: number; resetsAt: number | null } | null;
+  /** Bounds for the CEO capacity tools (0.13.0). The board edits them in the plugin settings. */
+  capacity: CapacitySettings;
 }
+/** Bounds the CEO capacity tools (orca_lanes_adjust, agent_runs_adjust) must stay inside. */
+export interface CapacitySettings {
+  /** Agent ids allowed to call the adjust tools. */
+  agentIds: string[];
+  /** Most lanes one role may have for a single model. */
+  laneCaps: Record<Role, number>;
+  /** Highest maxConcurrent a model may be raised to (never above its lane count either). */
+  maxConcurrentCap: number;
+  /** Highest maxConcurrentRuns for the agent named Developer. */
+  developerRunsCap: number;
+  /** Highest maxConcurrentRuns for every other agent. */
+  otherRunsCap: number;
+}
+export const CAPACITY_DEFAULTS: CapacitySettings = {
+  agentIds: ['32a7a900-95e8-40cf-8ec7-f6667f4cf095'],
+  laneCaps: { implement: 10, review: 6, qa: 4, security: 4, plan: 2 },
+  maxConcurrentCap: 12, developerRunsCap: 6, otherRunsCap: 3,
+};
 
 export const mkey = (agent: string, model: string): string => `${agent}:${model}`;
 export const matches = (pattern: string, model: string): boolean =>
@@ -150,6 +170,7 @@ export const DEFAULTS: Settings = {
   codexConfigPath: '',
   limitsFilePath: '',
   claudeReading: null,
+  capacity: CAPACITY_DEFAULTS,
 };
 
 // ---- parsing ----------------------------------------------------------------------------------------------------
@@ -249,6 +270,19 @@ function parseReading(v: unknown): Settings['claudeReading'] {
   return { percent: o.percent, at, resetsAt: when(o.resetsAt) };
 }
 
+export function parseCapacity(r: Record<string, unknown>): CapacitySettings {
+  const d = CAPACITY_DEFAULTS;
+  const caps = obj(r.capacityLaneCaps);
+  const ids = strs(r.capacityAgentIds);
+  return {
+    agentIds: ids ?? d.agentIds,
+    laneCaps: Object.fromEntries(ROLES.map((role) => [role, int(caps?.[role], d.laneCaps[role], 1, 50)])) as Record<Role, number>,
+    maxConcurrentCap: int(r.capacityMaxConcurrentCap, d.maxConcurrentCap, 1, 50),
+    developerRunsCap: int(r.capacityDeveloperRunsCap, d.developerRunsCap, 1, 20),
+    otherRunsCap: int(r.capacityOtherRunsCap, d.otherRunsCap, 1, 20),
+  };
+}
+
 export function parseSettings(raw: unknown): Settings {
   const r = obj(raw) ?? {};
   const legacy = r.models === undefined ? fromLegacy(r) : null;
@@ -276,6 +310,7 @@ export function parseSettings(raw: unknown): Settings {
     codexConfigPath: text(r.codexConfigPath, ''),
     limitsFilePath: text(r.limitsFilePath, ''),
     claudeReading: parseReading(r.claudeReading),
+    capacity: parseCapacity(r),
   };
 }
 

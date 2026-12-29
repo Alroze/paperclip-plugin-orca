@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.13.0
+
+- **CEO capacity tools**, so the company can tune its own capacity without a human.
+  - `orca_capacity_status` (read only, any agent): per Paperclip agent the max concurrent runs, tasks in progress ("running"), waiting tasks ("queued") and the age of the oldest one; per Orca role the lanes per model, active and open workers and waitlisted launches; Codex weekly usage and reset time (OmniRoute quota, else the guard estimate); and the bounds below. The host gives plugins no heartbeat-run counts, so agent running/queued are task counts.
+  - `orca_lanes_adjust` (CEO only): add or remove 1-2 lanes of one role for a model already in the model list whose id starts with `omniroute/orca-`. Never adds models or providers, never changes roles, sensitivity, provider, review rules or fallback. Per model per role at most 10 (implement), 6 (review), 4 (qa), 4 (security), 2 (plan); a role never drops below 1 lane; the model's `maxConcurrent` can only be raised, up to its lane count and 12. Needs `reason` (10+ characters) and `issueId`.
+  - `agent_runs_adjust` (CEO only; Developer at most 6, others at most 3, minimum 1, step 2, one change per agent per 30 minutes) is implemented and tested in `src/capacity-tools.ts` but **not registered**: the host has no plugin capability that updates an agent's runtime config (`agents.*` offers read, pause, resume, invoke and managed agents only). It is registered once the host adds one.
+  - CEO only means the calling agent's id (set by the host from the run) must be in `capacityAgentIds`; others are refused with a message.
+  - Every change posts a comment on the given task (old -> new and reason) and writes an audit row; the last 20 show in a "Capacity changes" section on the Orca bridge page.
+- **How lanes are persisted.** A worker cannot write its own saved config (`ctx.config` is read only), so a lane change is stored as an overlay in the plugin database and applied over the saved settings (compare-and-set on a version, config re-read before each write; the audit row keeps the previous lanes to revert by hand). The overlay remembers a hash of the saved lanes and caps it was made on: when the board saves different lanes or caps in the Orca settings, the overlay is ignored and the board's value wins. The settings page shows the saved lanes, not the overlay; the bridge page and the tools show the effective ones.
+- New config keys (board editable): `capacityAgentIds`, `capacityLaneCaps`, `capacityMaxConcurrentCap`, `capacityDeveloperRunsCap`, `capacityOtherRunsCap`.
+- Migration 009 adds `capacity_overlay` and `capacity_change` (additive).
+- New capability: `agents.read` (read only; lists agents and their run limit for `orca_capacity_status`). Needs approval on upgrade.
+
 ## 0.12.0
 
 - **"Orca" tab in the task side panel.** The default task layout hides the tab strip, so neither the 0.11.0 tab nor the 0.11.1 header strip showed there. The `orca-issue-tab` detail tab now opts into the task side panel (`taskSidePanel`, launcher label "Orca"), so it is offered beside every task in the side panel launcher and shows the same sections as before (active workers, history, review links). It is offered for every task the plugin can read, also one without Orca work, so it can always be opened; a task the plugin cannot read does not get it.

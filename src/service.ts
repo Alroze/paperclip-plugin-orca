@@ -10,6 +10,7 @@ import type { Store, WatchRow } from './store.ts';
 import { wakeWaiters } from './waitlist.ts';
 import { RELAUNCH_TEXT, failureHead, type Failure } from './result.ts';
 import { pollHandoffs } from './handoff.ts';
+import { CapacityTools, type AgentsPort } from './capacity-tools.ts';
 
 export interface IssueInfo { id: string; identifier: string; status: string; assigneeAgentId: string | null; parentId?: string | null; title?: string | null; /** Epoch ms the task was marked done, when known. */ completedAt?: number | null }
 /**
@@ -28,6 +29,10 @@ export interface Deps {
   issues: IssuesPort;
   /** Settings saved for a company (background work must name it). */
   settings(companyId?: string): Promise<Settings>;
+  /** The saved settings without the CEO capacity overlay (used to re-read before a capacity write). Absent in tests: settings() is used. */
+  baseSettings?(companyId?: string): Promise<Settings>;
+  /** Paperclip agents, for the capacity tools. Absent: those reads report unavailable. */
+  agents?: AgentsPort;
   /** Builds the Orca CLI from the current settings (path, HOME). */
   cli(s: Settings): OrcaCli;
   git(s: Settings): Git;
@@ -58,7 +63,8 @@ export class OrcaService {
   lastSettings: Settings | null = null;
   private polling = false;
   readonly ops: Ops;
-  constructor(d: Deps) { this.d = d; this.ops = new Ops(this); }
+  readonly capacity: CapacityTools;
+  constructor(d: Deps) { this.d = d; this.ops = new Ops(this); this.capacity = new CapacityTools(this, d.agents ?? null); }
 
   /** Registers (or refreshes) a watch for the task and keeps the worker row for it. */
   async registerWatch(issue: IssueInfo, run: RunCtx, kind: 'session' | 'worktree', target: string, verify: string): Promise<{ id: string; refreshed: boolean }> {

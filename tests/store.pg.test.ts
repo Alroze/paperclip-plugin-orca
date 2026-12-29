@@ -18,7 +18,7 @@ const guard = await import(HOST_DB).catch(() => null) as null | {
 const pg = await startPg();
 const skip = !pg;
 let store: PgStore;
-const migration = ['001_init.sql', '002_workers.sql', '003_worker_roles.sql', '004_worker_lane.sql', '005_lane_waiter.sql', '006_worker_reviews_issue.sql', '007_worker_handoff.sql', '008_worker_task_idx.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')).join('\n');
+const migration = ['001_init.sql', '002_workers.sql', '003_worker_roles.sql', '004_worker_lane.sql', '005_lane_waiter.sql', '006_worker_reviews_issue.sql', '007_worker_handoff.sql', '008_worker_task_idx.sql', '009_capacity.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')).join('\n');
 
 before(async () => {
   if (!pg) return;
@@ -155,5 +155,23 @@ describe('PgStore', { skip }, () => {
     const closed = await store.listWaiters(COMPANY);
     assert.deepEqual(closed.map((x) => [x.closeReason, x.closedAt]), [['launched', t0 + 300_000], ['expired', t0 + 400_000]]);
     assert.deepEqual(await store.upsertWaiter(nw, ID(43), t0 + 500_000), { id: ID(43), refreshed: false, wakeCount: 0 }, 'a closed waiter does not block a new one');
+  });
+  test('capacity overlay is compare-and-set; capacity changes are listed newest first and company scoped', async () => {
+    const lanes = { implement: [{ model: 'codex:codex-smart' }], review: [], qa: [], security: [], plan: [] };
+    assert.equal(await store.getCapacityOverlay(COMPANY), null);
+    assert.equal(await store.putCapacityOverlay(COMPANY, 0, { baseHash: 'h1', lanes, maxConcurrent: { k: 3 } }, 1_000), true);
+    assert.equal(await store.putCapacityOverlay(COMPANY, 0, { baseHash: 'h2', lanes, maxConcurrent: {} }, 2_000), false, 'insert loses to the existing row');
+    assert.equal(await store.putCapacityOverlay(COMPANY, 5, { baseHash: 'h2', lanes, maxConcurrent: {} }, 2_000), false, 'stale version');
+    assert.equal(await store.putCapacityOverlay(COMPANY, 1, { baseHash: 'h3', lanes, maxConcurrent: { k: 4 } }, 3_000), true);
+    assert.deepEqual(await store.getCapacityOverlay(COMPANY), { version: 2, baseHash: 'h3', lanes, maxConcurrent: { k: 4 } });
+    assert.equal(await store.getCapacityOverlay(OTHER_COMPANY), null);
+    const c = (n: number, at: number, over = {}) => ({ id: ID(60 + n), companyId: COMPANY, at, agentId: AGENT, tool: 'agent_runs_adjust', target: 'dev', issueId: ISSUE, issueIdentifier: 'ALR-123', oldValue: 'a', newValue: 'b', reason: 'because reasons', previous: '{}', commented: false, ...over });
+    await store.insertCapacityChange(c(1, 10_000));
+    await store.insertCapacityChange(c(2, 20_000, { tool: 'orca_lanes_adjust', target: 'plan:x' }));
+    await store.markCapacityCommented(ID(61));
+    assert.deepEqual((await store.listCapacityChanges(COMPANY, 20)).map((x) => [x.id, x.commented]), [[ID(62), false], [ID(61), true]]);
+    assert.equal((await store.listCapacityChanges(COMPANY, 1)).length, 1);
+    assert.equal((await store.lastCapacityChange(COMPANY, 'agent_runs_adjust', 'dev'))!.id, ID(61));
+    assert.equal(await store.lastCapacityChange(OTHER_COMPANY, 'agent_runs_adjust', 'dev'), null);
   });
 });

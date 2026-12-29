@@ -366,6 +366,39 @@ function HistorySection({ companyId }: { companyId: string }) {
   );
 }
 
+interface ChangeView { id: string; at: number; agentId: string; tool: string; issueIdentifier: string; oldValue: string; newValue: string; reason: string; commented: boolean }
+/** The last 20 capacity changes the CEO made with orca_lanes_adjust or agent_runs_adjust. */
+function CapacitySection({ companyId, nav }: { companyId: string; nav: ReturnType<typeof useHostNavigation> }) {
+  const q = usePluginData<{ changes: ChangeView[] }>('capacity-changes', { companyId });
+  const rows = q.data?.changes ?? [];
+  return (
+    <section className="card" aria-labelledby="orca-capacity">
+      <h3 id="orca-capacity">Capacity changes</h3>
+      <p className="hint">The last 20 changes the CEO made to lanes or run limits. Each one is also a comment on its task. Lanes set this way stay in force until you save different lanes in the Orca settings.</p>
+      {q.error && <div className="banner error" role="alert">Could not load capacity changes: {q.error.message}</div>}
+      {!q.error && rows.length === 0 && <p className="muted">{q.loading ? 'Loading…' : 'No capacity changes yet.'}</p>}
+      {rows.length > 0 && (
+        <div className="scroll">
+          <table>
+            <caption className="sr">Recent capacity changes, newest first</caption>
+            <thead><tr><th scope="col">When</th><th scope="col">Change</th><th scope="col">Task</th><th scope="col">Reason</th></tr></thead>
+            <tbody>
+              {rows.map((c) => (
+                <tr key={c.id}>
+                  <td>{new Date(c.at).toISOString().slice(0, 16).replace('T', ' ')}</td>
+                  <td><code>{c.oldValue}</code> to <code>{c.newValue}</code></td>
+                  <td><a {...nav.linkProps(`/issues/${encodeURIComponent(c.issueIdentifier)}`)}>{c.issueIdentifier}</a>{c.commented ? '' : ' (no comment posted)'}</td>
+                  <td>{c.reason}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function OrcaLanesPage({ context }: PluginPageProps) {
   const companyId = context.companyId ?? '';
   const nav = useHostNavigation();
@@ -462,6 +495,7 @@ export function OrcaLanesPage({ context }: PluginPageProps) {
           </section>
         </>
       )}
+      <CapacitySection companyId={companyId} nav={nav} />
       <HistorySection companyId={companyId} />
     </section>
   );

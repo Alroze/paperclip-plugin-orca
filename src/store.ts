@@ -5,6 +5,7 @@ import type { Db } from './host.ts';
 import { NS } from './namespace.ts';
 import type { Progress } from './detect.ts';
 import type { Judged } from './policy.ts';
+import type { RoleLanes } from './config.ts';
 
 export interface WatchRow {
   id: string; companyId: string; issueId: string; issueIdentifier: string; agentId: string; runId: string | null;
@@ -61,6 +62,23 @@ export interface Store {
   closeWaiter(id: string, reason: string, nowMs: number): Promise<boolean>;
   /** Closes the open waiter of a task and purpose, if any. */
   closeWaitersFor(companyId: string, issueId: string, purpose: string, reason: string, nowMs: number): Promise<number>;
+
+  // ---- CEO capacity tools (0.13.0) ----
+  getCapacityOverlay(companyId: string): Promise<CapacityOverlay | null>;
+  /** Writes the overlay only if its version is still `expectedVersion` (0 = none yet). False when another change got there first. */
+  putCapacityOverlay(companyId: string, expectedVersion: number, o: Pick<CapacityOverlay, 'baseHash' | 'lanes' | 'maxConcurrent'>, nowMs: number): Promise<boolean>;
+  insertCapacityChange(c: CapacityChangeRow): Promise<void>;
+  markCapacityCommented(id: string): Promise<void>;
+  /** Newest first. */
+  listCapacityChanges(companyId: string, limit: number): Promise<CapacityChangeRow[]>;
+  lastCapacityChange(companyId: string, tool: string, target: string): Promise<CapacityChangeRow | null>;
+}
+
+/** Lanes and model caps set by the CEO tools; applied over the saved settings while baseHash still matches them. */
+export interface CapacityOverlay { version: number; baseHash: string; lanes: RoleLanes; maxConcurrent: Record<string, number> }
+export interface CapacityChangeRow {
+  id: string; companyId: string; at: number; agentId: string; tool: string; target: string; issueId: string; issueIdentifier: string;
+  oldValue: string; newValue: string; reason: string; /** JSON of the settings before the change, to revert by hand. */ previous: string | null; commented: boolean;
 }
 
 /** A launch refused for lack of room, waiting for a lane (or the daily limit reset). */
@@ -366,4 +384,41 @@ export class PgStore implements Store {
       `UPDATE ${NS}.lane_waiter SET closed_at=$4, close_reason=$5 WHERE company_id=$1 AND issue_id=$2 AND purpose=$3 AND closed_at IS NULL`, [companyId, issueId, purpose, iso(nowMs), reason]);
     return n.rowCount;
   }
+
+  // ---- CEO capacity tools (0.13.0) ----
+  async getCapacityOverlay(companyId: string): Promise<CapacityOverlay | null> {
+    const rows = await this.db.query(`SELECT version, base_hash, lanes, max_concurrent FROM ${NS}.capacity_overlay WHERE company_id=$1`, [companyId]);
+    const r = rows[0];
+    if (!r) return null;
+    try { return { version: Number(r.version), baseHash: String(r.base_hash), lanes: JSON.parse(String(r.lanes)) as RoleLanes, maxConcurrent: JSON.parse(String(r.max_concurrent)) as Record<string, number> }; } catch { return null; }
+  }
+  async putCapacityOverlay(companyId: string, expectedVersion: number, o: Pick<CapacityOverlay, 'baseHash' | 'lanes' | 'maxConcurrent'>, nowMs: number): Promise<boolean> {
+    const vals = [companyId, o.baseHash, JSON.stringify(o.lanes), JSON.stringify(o.maxConcurrent), iso(nowMs)];
+    if (expectedVersion === 0) {
+      const n = await this.db.execute(`INSERT INTO ${NS}.capacity_overlay (company_id, version, base_hash, lanes, max_concurrent, updated_at) VALUES ($1,1,$2,$3,$4,$5) ON CONFLICT (company_id) DO NOTHING`, vals);
+      return n.rowCount > 0;
+    }
+    const n = await this.db.execute(`UPDATE ${NS}.capacity_overlay SET version=version+1, base_hash=$2, lanes=$3, max_concurrent=$4, updated_at=$5 WHERE company_id=$1 AND version=$6`, [...vals, expectedVersion]);
+    return n.rowCount > 0;
+  }
+  async insertCapacityChange(c: CapacityChangeRow): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO ${NS}.capacity_change (id,company_id,at,agent_id,tool,target,issue_id,issue_identifier,old_value,new_value,reason,previous,commented) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      [c.id, c.companyId, iso(c.at), c.agentId, c.tool, c.target, c.issueId, c.issueIdentifier, c.oldValue, c.newValue, c.reason, c.previous, c.commented]);
+  }
+  async markCapacityCommented(id: string): Promise<void> {
+    await this.db.execute(`UPDATE ${NS}.capacity_change SET commented=true WHERE id=$1::uuid`, [id]);
+  }
+  async listCapacityChanges(companyId: string, limit: number): Promise<CapacityChangeRow[]> {
+    return (await this.db.query(`SELECT * FROM ${NS}.capacity_change WHERE company_id=$1 ORDER BY at DESC, id LIMIT $2`, [companyId, limit])).map(changeFromRow);
+  }
+  async lastCapacityChange(companyId: string, tool: string, target: string): Promise<CapacityChangeRow | null> {
+    const rows = await this.db.query(`SELECT * FROM ${NS}.capacity_change WHERE company_id=$1 AND tool=$2 AND target=$3 ORDER BY at DESC LIMIT 1`, [companyId, tool, target]);
+    return rows[0] ? changeFromRow(rows[0]) : null;
+  }
+}
+
+function changeFromRow(r: Record<string, unknown>): CapacityChangeRow {
+  return { id: String(r.id), companyId: String(r.company_id), at: ms(r.at) ?? 0, agentId: String(r.agent_id), tool: String(r.tool), target: String(r.target), issueId: String(r.issue_id), issueIdentifier: String(r.issue_identifier),
+    oldValue: String(r.old_value), newValue: String(r.new_value), reason: String(r.reason), previous: (r.previous as string | null) ?? null, commented: r.commented === true };
 }
