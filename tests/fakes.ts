@@ -44,8 +44,11 @@ export class MemStore implements Store {
   trees: WorktreeRow[] = [];
   async insertWorker(w: WorkerRow) { this.workers.push({ ...w }); }
   async listWorkers(companyId: string | undefined, o: WorkerQuery = {}) {
-    return this.workers.filter((w) => (!companyId || w.companyId === companyId) && (!o.issueId || w.issueId === o.issueId) && (!o.open || w.closedAt === null)
+    let r = this.workers.filter((w) => (!companyId || w.companyId === companyId) && (!o.issueId || w.issueId === o.issueId) && (!o.open || w.closedAt === null) && (!o.closed || w.closedAt !== null)
+      && (!o.reviewsIssueId || w.reviewsIssueId === o.reviewsIssueId)
       && (o.launchedSince === undefined || w.launchedAt >= o.launchedSince) && (o.activeSince === undefined || w.closedAt === null || w.closedAt >= o.activeSince));
+    if (o.newestFirst) r = [...r].sort((a, b) => b.launchedAt - a.launchedAt);
+    return o.limit ? r.slice(0, o.limit) : r;
   }
   async updateWorker(id: string, patch: WorkerPatch) { Object.assign(this.workers.find((w) => w.id === id)!, patch); }
   async claimWorkerClose(id: string, nowMs: number, staleMs: number) {

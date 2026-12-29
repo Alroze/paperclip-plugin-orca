@@ -98,7 +98,15 @@ export interface WorkerRow {
 }
 export type WorkerPatch = Partial<Pick<WorkerRow, 'worktree' | 'repo' | 'terminalHandle' | 'sessionId' | 'watchId' | 'launchedAt' | 'collectedAt' | 'firedAt' | 'missCount' | 'closedAt' | 'closeReason' | 'agentId' | 'runId' | 'agentKind' | 'model' | 'repo' | 'handoffAt'>>;
 
-export interface WorkerQuery { open?: boolean; issueId?: string; launchedSince?: number; activeSince?: number }
+export interface WorkerQuery {
+  open?: boolean; issueId?: string; launchedSince?: number; activeSince?: number;
+  /** Only workers that judge this task (reviews_issue_id). */
+  reviewsIssueId?: string;
+  /** Only closed workers. */
+  closed?: boolean;
+  /** Newest launch first, at most `limit` rows (both together; used by the task tab). */
+  newestFirst?: boolean; limit?: number;
+}
 
 export interface WorktreeRow {
   id: string; companyId: string; issueId: string; issueIdentifier: string; agentId: string; repo: string | null; name: string | null; path: string;
@@ -235,10 +243,12 @@ export class PgStore implements Store {
     const where: string[] = []; const params: unknown[] = [];
     if (companyId) { params.push(companyId); where.push(`company_id=$${params.length}`); }
     if (o.issueId) { params.push(o.issueId); where.push(`issue_id=$${params.length}`); }
+    if (o.reviewsIssueId) { params.push(o.reviewsIssueId); where.push(`reviews_issue_id=$${params.length}`); }
     if (o.open) where.push('closed_at IS NULL');
+    if (o.closed) where.push('closed_at IS NOT NULL');
     if (o.launchedSince !== undefined) { params.push(iso(o.launchedSince)); where.push(`launched_at >= $${params.length}`); }
     if (o.activeSince !== undefined) { params.push(iso(o.activeSince)); where.push(`(closed_at IS NULL OR closed_at >= $${params.length})`); }
-    const rows = await this.db.query(`SELECT * FROM ${NS}.worker ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY launched_at`, params);
+    const rows = await this.db.query(`SELECT * FROM ${NS}.worker ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY launched_at${o.newestFirst ? ' DESC' : ''}${o.limit ? ` LIMIT ${Math.floor(o.limit)}` : ''}`, params);
     return rows.map(workerFromRow);
   }
   async updateWorker(id: string, patch: WorkerPatch): Promise<void> {

@@ -18,7 +18,7 @@ const guard = await import(HOST_DB).catch(() => null) as null | {
 const pg = await startPg();
 const skip = !pg;
 let store: PgStore;
-const migration = ['001_init.sql', '002_workers.sql', '003_worker_roles.sql', '004_worker_lane.sql', '005_lane_waiter.sql', '006_worker_reviews_issue.sql', '007_worker_handoff.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')).join('\n');
+const migration = ['001_init.sql', '002_workers.sql', '003_worker_roles.sql', '004_worker_lane.sql', '005_lane_waiter.sql', '006_worker_reviews_issue.sql', '007_worker_handoff.sql', '008_worker_task_idx.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')).join('\n');
 
 before(async () => {
   if (!pg) return;

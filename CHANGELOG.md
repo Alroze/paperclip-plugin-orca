@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.0
+
+- **"Orca" tab on the task page.** A read-only tab shows the Orca work of the task: counts of active and finished workers and the lanes in use; active workers (purpose, model and provider, lane, start and elapsed time, Orca or watch status, worktree, terminal or session); history of the last 50 finished workers (outcome such as collected, closed by the agent, no result, provider error, timed out, replaced, gone; duration; model); and review links in both directions (another task's worker reviewing this task, or this task's worker reviewing another) with the reviewer model, so independence is visible. Refreshes every 20 seconds. The plugin does not store worker messages or verdicts, so none are shown. Keys and tokens are redacted from every text field. A task the plugin cannot read shows nothing.
+- New data handler `issue-orca` (company and task id; one Orca CLI list only when the task has open workers). Migration 008 adds two indexes for the task queries. New capability: `ui.detailTab.register` only.
+
 ## 0.10.0
 
 - **Subscription limits on the Orca bridge page.** A new card shows, per provider: Codex estimate from the host status file (`limits.json`, read only, written by the host's Codex guard timer): used since the window start, Orca's share today against its daily cap and whether it tripped, the overall guard state, burn rate and the file's age. A missing, unreadable or older-than-30-minutes file shows a note instead of numbers. Claude: the last reading typed into the company settings (new `claudeReading`: percent, read at, resets at) with its age and the Sonnet launches since; nothing is shown as live because no source exists. Capped launches today (exact) repeat the daily-limit counts. New settings `claudeReading` and `limitsFilePath` (optional path override). No new capabilities.

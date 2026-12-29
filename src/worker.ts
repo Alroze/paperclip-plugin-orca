@@ -5,6 +5,7 @@ import { loadCatalog } from './catalog.ts';
 import { makeCli } from './cli.ts';
 import { makeGit } from './git.ts';
 import { lanesStatus } from './lanes.ts';
+import { issueOrca } from './issue-view.ts';
 import { isRange, lanesHistory } from './history.ts';
 import { NS } from './namespace.ts';
 import { withActingAgent } from './acting.ts';
@@ -93,6 +94,12 @@ export function register(ctx: PluginContext, svc: OrcaService): void {
   ctx.data.register('lanes-history', async (p) => {
     if (typeof p.companyId !== 'string' || !p.companyId) throw new Error('companyId is required');
     return lanesHistory(svc, p.companyId, isRange(p.range) ? p.range : '24h');
+  });
+  // The task page's Orca tab. Needs the task id the host passes as entityId; reads only.
+  ctx.data.register('issue-orca', async (p) => {
+    if (typeof p.companyId !== 'string' || !p.companyId) throw new Error('companyId is required');
+    if (typeof p.issueId !== 'string' || !p.issueId) throw new Error('issueId is required');
+    return issueOrca(svc, p.companyId, p.issueId);
   });
   ctx.jobs.register('poll', () => inBackground(async () => { await svc.poll(); }));
 }
