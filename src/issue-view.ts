@@ -142,3 +142,12 @@ export async function issueOrca(svc: OrcaService, companyId: string, issueId: st
   for (const w of [...open, ...closed]) if (w.reviewsIssueId && w.reviewsIssueId !== issueId && !identifiers.has(w.reviewsIssueId)) identifiers.set(w.reviewsIssueId, (await svc.issue(w.reviewsIssueId, companyId))?.identifier ?? null);
   return buildIssueView({ issueId, now, open, closed: closed.filter((w) => !open.some((o) => o.id === w.id)), reviewers: reviewers.filter((w) => w.issueId !== issueId), agents, cliError, watches, identifiers });
 }
+
+/** Task side panel availability: the "Orca" tab is offered for every task the plugin can read (also one without Orca work, so it can be opened). Reads only. */
+export async function issueAvailable(svc: OrcaService, companyId: string, issueId: string): Promise<{ available: boolean }> {
+  if (!companyId || !issueId) return { available: false };
+  const issue = await svc.issue(issueId, companyId);
+  return { available: !!issue && issue.id === issueId };
+}
+
+export const AVAILABILITY_ROUTE_KEY = 'issue-orca-available';

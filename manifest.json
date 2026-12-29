@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.11.1",
+  "version": "0.12.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -20,7 +20,21 @@
     "instance.settings.register",
     "ui.sidebar.register",
     "ui.page.register",
-    "ui.detailTab.register"
+    "ui.detailTab.register",
+    "api.routes.register"
+  ],
+  "apiRoutes": [
+    {
+      "routeKey": "issue-orca-available",
+      "method": "GET",
+      "path": "/issues/:entityId/orca-available",
+      "auth": "board",
+      "capability": "api.routes.register",
+      "companyResolution": {
+        "from": "issue",
+        "param": "entityId"
+      }
+    }
   ],
   "entrypoints": {
     "worker": "./dist/worker.js",
@@ -823,14 +837,11 @@
         "id": "orca-issue-tab",
         "displayName": "Orca",
         "exportName": "OrcaIssueTab",
-        "entityTypes": ["issue"]
-      },
-      {
-        "type": "taskDetailView",
-        "id": "orca-issue-panel",
-        "displayName": "Orca",
-        "exportName": "OrcaIssuePanel",
-        "entityTypes": ["issue"]
+        "entityTypes": ["issue"],
+        "taskSidePanel": {
+          "availabilityPath": "/issues/:entityId/orca-available",
+          "launcherLabel": "Orca"
+        }
       }
     ]
   }

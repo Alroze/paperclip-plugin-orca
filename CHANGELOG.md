@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.0
+
+- **"Orca" tab in the task side panel.** The default task layout hides the tab strip, so neither the 0.11.0 tab nor the 0.11.1 header strip showed there. The `orca-issue-tab` detail tab now opts into the task side panel (`taskSidePanel`, launcher label "Orca"), so it is offered beside every task in the side panel launcher and shows the same sections as before (active workers, history, review links). It is offered for every task the plugin can read, also one without Orca work, so it can always be opened; a task the plugin cannot read does not get it.
+- New scoped API route `GET /issues/:entityId/orca-available` (board only, company resolved from the task) answers `{ "available": true | false }`. The worker reads the task through the host and does no Orca CLI call.
+- The 0.11.1 header strip (`taskDetailView` slot `orca-issue-panel`, `OrcaIssuePanel`) is removed. The shared components stay.
+- **Needs a host with `taskSidePanel` for issue views** (paperclipai/paperclip#24120, backported in the fork deploy of 2026-12-29). `npm run validate:manifest` checks the manifest with that host's `@paperclipai/shared` (`PC_SHARED_ENTRY`, default the 2026-12-29 deploy worktree); the installed 2026.1221.0 schema rejects an issue `taskSidePanel`.
+- New capability: `api.routes.register` (for the availability route). Needs approval on upgrade.
+
 ## 0.11.1
 
 - **Orca panel in the task header for the chat layout.** The default task layout hides the tab strip, so the 0.11.0 tab was not visible. A second slot (`taskDetailView`, "Orca") shows a one-line summary at the top of every task (for example "Orca · 2 working · 12 finished · Development lane 2"), collapsed by default; "Show" expands the same sections as the tab (active workers, history limited to the newest 10 with a note about the rest, reviews). Open or closed is remembered per browser. It refreshes every 20 seconds only while the browser tab is visible. A task without Orca work shows one muted line; a task the plugin cannot read shows nothing. The tab stays for the classic layout. No new capabilities.

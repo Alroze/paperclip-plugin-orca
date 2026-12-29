@@ -1,6 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { issueOrca, redact, HISTORY_LIMIT } from '../src/issue-view.ts';
+import { issueAvailable, issueOrca, redact, HISTORY_LIMIT, AVAILABILITY_ROUTE_KEY } from '../src/issue-view.ts';
+import manifest from '../manifest.json' with { type: 'json' };
 import { blankWorker } from '../src/ops.ts';
 import type { WorkerRow } from '../src/store.ts';
 import { AGENT, COMPANY, ISSUE, OTHER_COMPANY, WORKTREE, harness, worker, type Harness } from './fakes.ts';
@@ -94,5 +95,42 @@ describe('issue-orca data', () => {
     h.privateIssues.clear();
     const other = await issueOrca(h.svc, OTHER_COMPANY, ISSUE);
     assert.equal(other.active.length + other.history.length + other.reviews.length, 0);
+  });
+});
+
+describe('task side panel availability', () => {
+  test('available for a readable task, also without any Orca work', async () => {
+    const h = harness();
+    assert.deepEqual(await issueAvailable(h.svc, COMPANY, ISSUE), { available: true });
+    assert.equal(h.cliCalls.n, 0, 'no Orca CLI call');
+  });
+
+  test('not available for a task the plugin cannot read, another company, an unknown id or an empty id', async () => {
+    const h = harness();
+    h.privateIssues.add(ISSUE);
+    assert.deepEqual(await issueAvailable(h.svc, COMPANY, ISSUE), { available: false });
+    h.privateIssues.clear();
+    assert.deepEqual(await issueAvailable(h.svc, OTHER_COMPANY, ISSUE), { available: false });
+    assert.deepEqual(await issueAvailable(h.svc, COMPANY, 'cccccccc-0000-4000-8000-0000000000ff'), { available: false });
+    assert.deepEqual(await issueAvailable(h.svc, COMPANY, ''), { available: false });
+  });
+
+  test('a failing task read is not available instead of an error', async () => {
+    const h = harness();
+    h.fail.get = true;
+    assert.deepEqual(await issueAvailable(h.svc, COMPANY, ISSUE), { available: false });
+  });
+
+  test('manifest: the issue tab opts into the side panel through a board GET route scoped to the task', () => {
+    const slot = manifest.ui.slots.find((x) => x.id === 'orca-issue-tab') as { type: string; entityTypes: string[]; taskSidePanel: { availabilityPath: string; launcherLabel: string } };
+    assert.equal(slot.type, 'detailTab');
+    assert.deepEqual(slot.entityTypes, ['issue']);
+    assert.equal(slot.taskSidePanel.launcherLabel, 'Orca');
+    const route = manifest.apiRoutes.find((r) => r.path === slot.taskSidePanel.availabilityPath);
+    assert.ok(route);
+    assert.deepEqual([route.method, route.auth, route.routeKey, route.capability], ['GET', 'board', AVAILABILITY_ROUTE_KEY, 'api.routes.register']);
+    assert.deepEqual(route.companyResolution, { from: 'issue', param: 'entityId' });
+    assert.ok(manifest.capabilities.includes('api.routes.register'));
+    assert.equal(manifest.ui.slots.some((x) => x.type === 'taskDetailView'), false, 'header strip slot is gone');
   });
 });

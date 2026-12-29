@@ -5,7 +5,7 @@ import { loadCatalog } from './catalog.ts';
 import { makeCli } from './cli.ts';
 import { makeGit } from './git.ts';
 import { lanesStatus } from './lanes.ts';
-import { issueOrca } from './issue-view.ts';
+import { AVAILABILITY_ROUTE_KEY, issueAvailable, issueOrca } from './issue-view.ts';
 import { isRange, lanesHistory } from './history.ts';
 import { NS } from './namespace.ts';
 import { withActingAgent } from './acting.ts';
@@ -109,6 +109,14 @@ const plugin = definePlugin({
     if (ctx.db.namespace !== NS) ctx.logger.error('plugin schema differs from the derived namespace; SQL will fail', { host: ctx.db.namespace, derived: NS });
     service = new OrcaService(depsFor(ctx));
     register(ctx, service);
+  },
+  // Scoped API routes declared in the manifest. The host has already checked the board user and the task's company.
+  async onApiRequest(input) {
+    if (input.routeKey === AVAILABILITY_ROUTE_KEY && input.method === 'GET') {
+      if (!service) return { status: 503, body: { error: 'not started' } };
+      return { status: 200, body: await issueAvailable(service, input.companyId, input.params.entityId ?? '') };
+    }
+    return { status: 404, body: { error: 'unknown route' } };
   },
   async onValidateConfig(config) {
     const errors = validateSettings(parseSettings(config));
