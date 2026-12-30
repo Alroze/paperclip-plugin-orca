@@ -110,6 +110,26 @@ export class Ops {
     return { content: `Created worktree ${created.path} for ${t.issue.identifier}. Launch a worker in it with orca_worker_launch.`, data: { path: created.path, branch: created.branch ?? null, reused: false } };
   }
 
+  /**
+   * Launches the review an implementation worker asked for (autoReview), after that worker finished with a result. Acts for the
+   * agent that launched it, only while that agent is still the task's assignee; the normal launch rules apply (lane pick,
+   * independence, daily limits, waitlist). The request is cleared first, so it is tried once. Returns null when nothing was asked.
+   */
+  async chainReview(watchId: string, companyId: string): Promise<{ launched: boolean; text: string } | null> {
+    const rows = (await this.d.store.listWorkers(companyId)).filter((x) => x.watchId === watchId && x.purpose === 'implement' && x.autoReview);
+    const w = rows[rows.length - 1];
+    if (!w) return null;
+    const saved = w.autoReview!;
+    await this.d.store.updateWorker(w.id, { autoReview: null });
+    let ar: { brief: string; verify: string };
+    try { ar = JSON.parse(saved); } catch { return { launched: false, text: 'the saved auto-review request could not be read' }; }
+    const run: RunCtx = { companyId, agentId: w.agentId, runId: '' };
+    const out = await this.launch({ task: w.issueIdentifier, worktree: w.worktree, brief: ar.brief, verify: ar.verify, data: w.dataClass === 'sensitive' ? 'sensitive' : 'code',
+      purpose: 'review', reviews: w.sessionId ?? w.id }, run);
+    if (out.error) return { launched: false, text: out.error };
+    return { launched: true, text: out.content ?? 'review launched' };
+  }
+
   async launch(params: unknown, run: RunCtx): Promise<ToolOut> {
     // One launch at a time, so two concurrent calls cannot both pass the lane cap.
     const next = this.launchChain.then(() => this.doLaunch(params, run), () => this.doLaunch(params, run));
@@ -131,6 +151,15 @@ export class Ops {
     const purpose = str(p.purpose) || 'implement';
     if (data !== 'code' && data !== 'sensitive') return fail('data must be "code" or "sensitive". Use "sensitive" for anything touching statements, personal data, PII or secrets.');
     if (!PURPOSES.includes(purpose as Role)) return fail(`purpose must be one of ${PURPOSES.join(', ')}.`);
+    // autoReview: a review the plugin launches by itself when this implementation worker finishes (0.14.0).
+    let autoReview: string | null = null;
+    if (p.autoReview !== undefined && p.autoReview !== null) {
+      const ar = p.autoReview as Record<string, unknown>;
+      const arBrief = typeof ar === 'object' ? str(ar.brief) : '', arVerify = typeof ar === 'object' ? str(ar.verify) : '';
+      if (purpose !== 'implement') return fail('autoReview is only for purpose "implement": it is the review the plugin launches when this worker finishes.');
+      if (!arBrief || !arVerify) return fail('autoReview needs brief (the reviewer\'s full brief) and verify (what to check when the review finishes).');
+      autoReview = JSON.stringify({ brief: arBrief.slice(0, 20000), verify: arVerify.slice(0, 2000) });
+    }
     if (!auto) { const c = checkLaunch(s, agent, model, data, purpose); if (!c.ok) return fail(c.error); }
     const cli = this.d.cli(s);
     let agents: OrcaAgent[], trees;
@@ -223,7 +252,7 @@ export class Ops {
     const full = needsNoSensitiveLine(s, agent, model) ? `${brief}\n\n${NO_SENSITIVE_LINE}` : brief;
     const w = blankWorker({ id: this.d.uuid(), companyId: run.companyId, issueId: t.issue.id, issueIdentifier: t.issue.identifier, agentId: run.agentId, runId: run.runId || null, source: 'launched',
       agentKind: agent, model, rule: ruleKey(rule), dataClass: data, worktree: tree.path, repo: repoName, launchedAt: now,
-      purpose, provider: rule.provider, reviewsWorkerId: reviewed?.id ?? null, lane,
+      purpose, provider: rule.provider, reviewsWorkerId: reviewed?.id ?? null, lane, autoReview,
       // The task whose work this worker judges, when it is another task: its assignee is woken when this task is done (handoff.ts).
       reviewsIssueId: found?.judgedIssueId && found.judgedIssueId !== t.issue.id ? found.judgedIssueId : null });
     await this.d.store.insertWorker(w);
@@ -258,6 +287,7 @@ export class Ops {
       `- Worktree: \`${tree.path}\``,
       purpose !== 'implement' && purpose !== 'plan' ? `- Independence: ${independence}` : null,
       `- To verify: ${verify}`,
+      autoReview ? `- Auto-review: when it finishes with a result, the plugin launches the independent review itself; you are woken when the review finishes (or at once if the review cannot start).` : null,
       `You will be woken when it finishes (watch ${reg.id}).`,
     ].filter(Boolean).join('\n'));
     this.d.log.info('worker launched', { task: t.issue.identifier, agent, model, worktree: tree.path, handle: launched.handle, session });
@@ -811,7 +841,7 @@ export function supersededBy(w: WorkerRow, all: WorkerRow[]): WorkerRow | null {
 }
 
 export function blankWorker(o: Partial<WorkerRow> & Pick<WorkerRow, 'id' | 'companyId' | 'issueId' | 'issueIdentifier' | 'agentId' | 'source' | 'launchedAt'>): WorkerRow {
-  return { runId: null, agentKind: null, model: null, rule: null, dataClass: null, purpose: null, provider: null, reviewsWorkerId: null, reviewsIssueId: null, handoffAt: null, lane: null, worktree: null, repo: null, terminalHandle: null, sessionId: null, watchId: null,
+  return { runId: null, agentKind: null, model: null, rule: null, dataClass: null, purpose: null, provider: null, reviewsWorkerId: null, reviewsIssueId: null, handoffAt: null, lane: null, autoReview: null, worktree: null, repo: null, terminalHandle: null, sessionId: null, watchId: null,
     collectedAt: null, firedAt: null, missCount: 0, closingAt: null, closedAt: null, closeReason: null, ...o };
 }
 

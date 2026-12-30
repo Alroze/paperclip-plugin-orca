@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.0
+
+- **Auto-review chain.** `orca_worker_launch` takes an optional `autoReview {brief, verify}` for implementation workers. When that worker finishes with a result, the plugin launches the independent review itself, in the same worktree, with the same data class and `reviews` set to the implementation worker; lane picking, independence and daily limits apply as for any launch. The assignee is not woken for the implementation (the review's finish wakes them), which saves a run that would only launch the review. If the review cannot start (no lane, task reassigned, a refusal), the task says why and the assignee is woken at once. The request is tried once. Failed or attention outcomes never chain.
+- New column `worker.auto_review` (migration 010, additive).
+
 ## 0.13.0
 
 - **CEO capacity tools**, so the company can tune its own capacity without a human.

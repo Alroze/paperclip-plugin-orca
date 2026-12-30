@@ -255,6 +255,18 @@ export class OrcaService {
       throw e;
     }
     await this.ops.onWatchEnded(w.id, decision.outcome);
+    // Auto-review (0.14.0): a finished implementation that asked for it gets its review launched now. The assignee is woken
+    // when that review finishes, not now, which saves a run that would only launch it. If the review cannot start, say why and wake.
+    if (decision.outcome === 'finished') {
+      let chained: { launched: boolean; text: string } | null = null;
+      try { chained = await this.ops.chainReview(w.id, w.companyId); }
+      catch (e) { chained = { launched: false, text: String(e instanceof Error ? e.message : e).slice(0, 300) }; }
+      if (chained?.launched) { this.d.log.info('watch fired: review chained', { watchId: w.id, task: w.issueIdentifier }); return true; }
+      if (chained) {
+        try { await issues.comment(issue.id, `**Auto-review did not start** (automated Orca bridge): ${chained.text}\nLaunch the review yourself with \`orca_worker_launch\` (purpose review).`, w.companyId, target!.acting); }
+        catch (e) { this.d.log.warn('auto-review refusal comment failed', { watchId: w.id, error: String(e instanceof Error ? e.message : e).slice(0, 200) }); }
+      }
+    }
     // Plugin-authored comments never wake anyone, so wake the assignee explicitly. The key makes a retry harmless.
     try {
       const r = await issues.wake(issue.id, w.companyId, { reason: 'orca_worker_finished', idempotencyKey: `orca-watch:${w.id}:${decision.outcome}`, ...target!.acting });

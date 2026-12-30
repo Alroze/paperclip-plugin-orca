@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.13.0",
+  "version": "0.14.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -153,7 +153,7 @@
     {
       "name": "orca_worker_launch",
       "displayName": "Launch an Orca worker",
-      "description": "Launch a worker in a worktree for your task, register its watch and record it on the task. Normally leave agent and model out: the plugin picks the first free lane of the purpose that passes every rule (role, data rule, independence, daily limit, backup lanes) and says which lane it took; a refusal lists each lane tried and why it did not fit. When every lane that may take the work is busy (or the daily limit is used up) the refusal says it is queued: the plugin wakes you on the task when a lane frees, so don't poll or retry before then. Giving agent and model launches exactly that model, under the same rules. Only the task's assignee. Then set your 4-hour backstop monitor and end the run.",
+      "description": "Launch a worker in a worktree for your task, register its watch and record it on the task. Normally leave agent and model out: the plugin picks the first free lane of the purpose that passes every rule (role, data rule, independence, daily limit, backup lanes) and says which lane it took; a refusal lists each lane tried and why it did not fit. When every lane that may take the work is busy (or the daily limit is used up) the refusal says it is queued: the plugin wakes you on the task when a lane frees, so don't poll or retry before then. Giving agent and model launches exactly that model, under the same rules. Only the task's assignee. For implementation, pass autoReview so the review starts automatically when the worker finishes. Then set your 4-hour backstop monitor and end the run.",
       "parametersSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -223,6 +223,25 @@
               "type": "string"
             },
             "description": "Provider ids that are usage-limited right now (for example [\"anthropic\"] after a Claude usage limit). Their models are treated as not allowed for this launch, which can open a backup lane."
+          },
+          "autoReview": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "brief",
+              "verify"
+            ],
+            "properties": {
+              "brief": {
+                "type": "string",
+                "description": "The reviewer's full brief (read-only review of this worker's change)."
+              },
+              "verify": {
+                "type": "string",
+                "description": "What to check when the review finishes."
+              }
+            },
+            "description": "Implementation only. The plugin launches this independent review by itself when the worker finishes with a result (lane, independence and daily limits as usual, data class of this launch). You are woken when the review finishes, not before; if it cannot start, you are woken at once with the reason."
           }
         }
       }

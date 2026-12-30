@@ -389,3 +389,34 @@ describe('orca_worktree_create and orca_worktree_remove', () => {
     assert.deepEqual(h.orca.removed, ['/wt/alr123']);
   });
 });
+
+describe('auto-review chain (0.14.0)', () => {
+  test('a finished implementation with autoReview launches its review and does not wake the assignee', async () => {
+    const h = harness();
+    reported(h);
+    const r = await launch(h, { autoReview: { brief: 'Review the change read-only.', verify: 'PASS or BLOCK with findings' } });
+    assert.equal(r.error, undefined, r.error);
+    assert.match(h.comments.at(-1)!.body, /Auto-review: when it finishes/);
+    await tick(h, 2);
+    assert.equal(h.comments.filter((c) => /Orca worker finished/.test(c.body)).length, 1);
+    const review = h.store.workers.find((w) => w.purpose === 'review');
+    assert.ok(review, 'review launched: ' + h.comments.map((c) => c.body.split('\n')[0]).join(' | '));
+    assert.equal(review!.reviewsWorkerId, h.store.workers[0]!.id);
+    assert.equal(h.store.workers[0]!.autoReview, null, 'request cleared, tried once');
+    assert.equal(h.wakes.filter((w) => w.reason === 'orca_worker_finished').length, 0, 'no wake for the implementation');
+  });
+  test('when the review cannot start, the task says why and the assignee is woken', async () => {
+    const h = harness();
+    reported(h);
+    await launch(h, { autoReview: { brief: 'b', verify: 'v' } });
+    h.issues.get(ISSUE)!.assigneeAgentId = OTHER_AGENT; // reassigned: the plugin may not act for the launcher any more
+    await tick(h, 2);
+    assert.ok(h.comments.some((c) => /Auto-review did not start/.test(c.body)));
+    assert.equal(h.wakes.filter((w) => w.reason === 'orca_worker_finished').length, 1);
+  });
+  test('autoReview is refused on a review launch and needs brief and verify', async () => {
+    const h = harness();
+    assert.match((await launch(h, { purpose: 'review', reviews: 'ALR-123', autoReview: { brief: 'b', verify: 'v' } })).error!, /only for purpose "implement"/);
+    assert.match((await launch(h, { autoReview: { brief: 'b' } })).error!, /needs brief .* and verify/);
+  });
+});
