@@ -152,3 +152,7 @@ The UI is the settings page and the lanes page; watches are visible through `orc
 ## Untracked session cleanup (0.3.1)
 
 Finished sessions the plugin did not launch are closed when: state `done` and idle past `untrackedCloseAfterHours`; terminal with a handle (chats are skipped); worktree under `workspaceRoots`; no `keepSessionPatterns` match (case-insensitive, over title, pane, workspace, repo, path); no live session in the same worktree; worktree clean or gone; not tracked by an active watch or open worker. Worktrees are never removed here. Dry run: `POST /api/plugins/mzaferyahsi.orca/data/cleanup-preview` with `{"params": {"companyId": "..."}}`.
+
+## Usage and cost
+
+With Usage Pricing 0.5.0 or later installed and set up, the Orca bridge page and the task's Orca tab show tokens and estimated cost per worker. Workers on `orca-*` combos are measured from OmniRoute's request log, Claude and Codex workers from their session files. Other models show "usage unknown".

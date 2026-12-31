@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.0 (2026-12-31)
+
+- **Usage and cost of Orca workers.** The Orca bridge page has a "Usage and cost" section (by lane, model and role; today UTC and the last 7 days), and the task's Orca tab shows tokens and cost per worker. Billed (gateway) and API-equivalent (Claude subscription) amounts are kept apart. A worker whose usage cannot be measured says "usage unknown".
+- The Usage Pricing plugin (0.5.0 or later) prices the usage and reports it here through two new board-only routes: `GET /usage/workers` (which workers ran, with the token counts of Claude and Codex workers) and `POST /usage` (the priced hourly usage). Both use the existing `api.routes.register` capability.
+- Claude and Codex token counts are read from this machine's session files (`~/.claude/projects`, `~/.orca/codex/sessions`, `~/.codex/sessions`), matched to a worker by its worktree and start time. Only counts and model names are read out; no message text leaves the files.
+- Migration 011 adds `worker_usage` (additive). No new capability.
+
 ## 0.16.0 (2026-12-31)
 
 - Auto lane picking spreads work evenly. Among the free lanes whose model may take the work, it now takes the one with the fewest launches of that role today, then the least recently used, then lane order. Before, it always took the first free lane, so low-numbered lanes did most of the work. Backup-lane, independence, sensitive-data and daily-limit rules are unchanged.

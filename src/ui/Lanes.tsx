@@ -5,6 +5,7 @@ import type { LimitsStatus } from '../limits.ts';
 import type { DailyLimitStatus, LaneStatus, LanesStatus, RoleCount, RoleKey, RoleLaneStatus } from '../lanes.ts';
 import type { GroupStat, HistoryRange, LanesHistory } from '../history.ts';
 import { css } from './style.ts';
+import { UsageSection } from './Usage.tsx';
 
 /** The page's route under the company prefix (manifest slot `orca-lanes-page`). */
 export const LANES_ROUTE = '/orca-bridge';
@@ -495,6 +496,7 @@ export function OrcaLanesPage({ context }: PluginPageProps) {
           </section>
         </>
       )}
+      <UsageSection companyId={companyId} />
       <CapacitySection companyId={companyId} nav={nav} />
       <HistorySection companyId={companyId} />
     </section>

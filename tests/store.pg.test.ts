@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { NS } from '../src/namespace.ts';
 import { PgStore } from '../src/store.ts';
+import { PgUsageStore } from '../src/usage/store.ts';
 import type { Db } from '../src/host.ts';
 import { startPg, type TestPg } from './pg-helper.ts';
 import { COMPANY, OTHER_COMPANY, AGENT, ISSUE, SESSION } from './fakes.ts';
@@ -18,7 +19,8 @@ const guard = await import(HOST_DB).catch(() => null) as null | {
 const pg = await startPg();
 const skip = !pg;
 let store: PgStore;
-const migration = ['001_init.sql', '002_workers.sql', '003_worker_roles.sql', '004_worker_lane.sql', '005_lane_waiter.sql', '006_worker_reviews_issue.sql', '007_worker_handoff.sql', '008_worker_task_idx.sql', '009_capacity.sql', '010_worker_auto_review.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')).join('\n');
+let usageStore: PgUsageStore;
+const migration = ['001_init.sql', '002_workers.sql', '003_worker_roles.sql', '004_worker_lane.sql', '005_lane_waiter.sql', '006_worker_reviews_issue.sql', '007_worker_handoff.sql', '008_worker_task_idx.sql', '009_capacity.sql', '010_worker_auto_review.sql', '011_worker_usage.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')).join('\n');
 
 before(async () => {
   if (!pg) return;
@@ -31,6 +33,7 @@ before(async () => {
     execute: (sql, params) => { guard?.validatePluginRuntimeExecute(sql, NS); return pg.execute(sql, params); },
   };
   store = new PgStore(db);
+  usageStore = new PgUsageStore(db);
 });
 after(async () => { await pg?.stop(); });
 
@@ -39,6 +42,17 @@ const ID = (n: number) => `eeeeeeee-0000-4000-8000-${String(n).padStart(12, '0')
 const OTHER_ISSUE_ID = 'cccccccc-0000-4000-8000-000000000099';
 
 describe('PgStore', { skip }, () => {
+  test('usage rows are replaced, not added up, and cleared from an hour on', async () => {
+    const row = { workerId: ID(70), hour: '2026-12-31T10', model: 'm', source: 'omniroute' as const, billing: 'billed' as const, requests: 1, input: 10, cached: 2, cacheWrite: 0, output: 3, costCents: '0.1234567', estimated: true, unpriced: 0 };
+    const now = Date.parse('2026-12-31T12:00:00Z');
+    await usageStore.put(COMPANY, [row, { ...row, hour: '2026-12-30T09' }], now);
+    await usageStore.put(COMPANY, [row], now);
+    const all = await usageStore.list(COMPANY, { since: 0, workerIds: [ID(70)] });
+    assert.deepEqual(all.map((r) => [r.hour, r.input, r.costCents, r.estimated]), [['2026-12-30T09', 10, '0.1234567', true], ['2026-12-31T10', 10, '0.1234567', true]]);
+    assert.equal((await usageStore.list(OTHER_COMPANY, { since: 0 })).length, 0);
+    await usageStore.clear(COMPANY, '2026-12-31T00');
+    assert.equal((await usageStore.list(COMPANY, { since: 0 })).length, 1);
+  });
   test('the host SQL guard was available', () => { if (!guard) console.log('note: host SQL guard not found, statements were not guard-checked'); });
   test('upsert inserts, then refreshes the active watch for the same target', async () => {
     const a = await store.upsert(w(), ID(1), Date.parse('2026-12-26T10:00:00Z'));

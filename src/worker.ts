@@ -13,6 +13,9 @@ import { withActingAgent } from './acting.ts';
 import { inBackground, withScopeRetry } from './scope-retry.ts';
 import { OrcaService, type ActingAgent, type Deps } from './service.ts';
 import { PgStore } from './store.ts';
+import { REPORT_ROUTE_KEY, WORKERS_ROUTE_KEY, usageReport, usageWorkers } from './usage/api.ts';
+import { PgUsageStore, type UsageStore } from './usage/store.ts';
+import { usageView } from './usage/view.ts';
 import manifest from '../manifest.json' with { type: 'json' };
 
 /**
@@ -49,7 +52,7 @@ export function depsFor(raw: PluginContext): Deps {
     issues: {
       get: async (id, companyId, o) => {
         const i = await withActingAgent(o, (acting) => issues.get(id, companyId, acting));
-        return i ? { id: i.id, identifier: i.identifier ?? id, status: i.status, assigneeAgentId: i.assigneeAgentId ?? null, parentId: i.parentId ?? null, title: i.title ?? null,
+        return i ? { id: i.id, identifier: i.identifier ?? id, status: i.status, assigneeAgentId: i.assigneeAgentId ?? null, parentId: i.parentId ?? null, title: i.title ?? null, projectId: i.projectId ?? null,
           completedAt: i.completedAt ? new Date(i.completedAt).getTime() : null,
           updatedAt: i.updatedAt ? new Date(i.updatedAt).getTime() : null } : null;
       },
@@ -79,8 +82,14 @@ export function depsFor(raw: PluginContext): Deps {
 }
 
 let service: OrcaService | null = null;
+let usage: UsageStore | null = null;
 
-export function register(ctx: PluginContext, svc: OrcaService): void {
+export function usageStoreFor(raw: PluginContext): UsageStore {
+  const ctx = withScopeRetry(raw);
+  return new PgUsageStore({ namespace: raw.db.namespace, query: (s, p) => ctx.db.query(s, p), execute: (s, p) => ctx.db.execute(s, p) });
+}
+
+export function register(ctx: PluginContext, svc: OrcaService, store: UsageStore = usageStoreFor(ctx)): void {
   const decl = (name: string) => {
     const t = manifest.tools.find((x) => x.name === name)!;
     return { displayName: t.displayName, description: t.description, parametersSchema: t.parametersSchema as never };
@@ -130,7 +139,12 @@ export function register(ctx: PluginContext, svc: OrcaService): void {
   ctx.data.register('issue-orca', async (p) => {
     if (typeof p.companyId !== 'string' || !p.companyId) throw new Error('companyId is required');
     if (typeof p.issueId !== 'string' || !p.issueId) throw new Error('issueId is required');
-    return issueOrca(svc, p.companyId, p.issueId);
+    return issueOrca(svc, p.companyId, p.issueId, store);
+  });
+  // Usage and cost per lane, model and role, as Usage Pricing reported it. Reads only.
+  ctx.data.register('usage', async (p) => {
+    if (typeof p.companyId !== 'string' || !p.companyId) throw new Error('companyId is required');
+    return usageView(svc, store, p.companyId);
   });
   ctx.jobs.register('poll', () => inBackground(async () => { await svc.poll(); }));
 }
@@ -139,13 +153,22 @@ const plugin = definePlugin({
   async setup(ctx) {
     if (ctx.db.namespace !== NS) ctx.logger.error('plugin schema differs from the derived namespace; SQL will fail', { host: ctx.db.namespace, derived: NS });
     service = new OrcaService(depsFor(ctx));
-    register(ctx, service);
+    usage = usageStoreFor(ctx);
+    register(ctx, service, usage);
   },
   // Scoped API routes declared in the manifest. The host has already checked the board user and the task's company.
   async onApiRequest(input) {
     if (input.routeKey === AVAILABILITY_ROUTE_KEY && input.method === 'GET') {
       if (!service) return { status: 503, body: { error: 'not started' } };
       return { status: 200, body: await issueAvailable(service, input.companyId, input.params.entityId ?? '') };
+    }
+    if (input.routeKey === WORKERS_ROUTE_KEY && input.method === 'GET') {
+      if (!service) return { status: 503, body: { error: 'not started' } };
+      return { status: 200, body: await usageWorkers(service, input.companyId, input.query.since) };
+    }
+    if (input.routeKey === REPORT_ROUTE_KEY && input.method === 'POST') {
+      if (!service || !usage) return { status: 503, body: { error: 'not started' } };
+      return usageReport(usage, input.companyId, input.body, service.d.now());
     }
     return { status: 404, body: { error: 'unknown route' } };
   },

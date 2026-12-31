@@ -12,6 +12,11 @@ export const duration = (ms: number): string => {
 };
 export const when = (ms: number) => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 export const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+export const usd = (cents: string) => {
+  const v = Number(cents) / 100;
+  return v === 0 ? '$0' : v < 0.01 ? '<$0.01' : `$${v.toFixed(2)}`;
+};
+export const tokens = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
 export const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /** Plain-language outcomes for a closed worker. */
@@ -23,6 +28,16 @@ const OUTCOME: Record<string, string> = {
 const outcome = (w: OrcaWorkerView) => (w.closeReason ? OUTCOME[w.closeReason] ?? w.closeReason.replace(/_/g, ' ') : w.closedAt === null ? 'Finished, waiting to be collected' : 'Closed');
 const bad = (w: OrcaWorkerView) => w.closeReason === 'no_result' || w.closeReason === 'provider_error' || w.closeReason === 'launch_failed';
 const modelText = (w: { model: string | null; agent: string | null }) => w.model ?? w.agent ?? 'unknown model';
+
+export function UsageCell({ w }: { w: OrcaWorkerView }) {
+  const u = w.usage;
+  if (!u || u.status === 'none') return <span className="muted">–</span>;
+  if (u.status === 'unknown') return <span className="muted">usage unknown</span>;
+  return <>
+    {usd(u.billedCents !== '0.0000000' || u.notionalCents === '0.0000000' ? u.billedCents : u.notionalCents)}
+    <span className="hint"> {u.notionalCents !== '0.0000000' ? 'API equivalent, ' : ''}{tokens(u.input + u.cached)} in, {tokens(u.output)} out{u.estimated ? ', estimated split' : ''}</span>
+  </>;
+}
 
 export function ModelCell({ w }: { w: { model: string | null; provider: string | null; agent: string | null } }) {
   return <><code>{modelText(w)}</code>{w.provider && <span className="hint"> ({w.provider})</span>}</>;
@@ -60,7 +75,7 @@ export function OrcaSections({ d, history, idp }: { d: IssueOrcaView; history: O
       <h3 id={`${idp}-active`}>Active workers</h3>
       {d.active.length === 0 ? <p className="muted">No worker is running for this task.</p> : (
         <div className="scroll" tabIndex={0}><table>
-          <thead><tr><th scope="col">Purpose</th><th scope="col">Model</th><th scope="col" className="num">Lane</th><th scope="col">Started</th><th scope="col">Status</th><th scope="col">Worktree</th><th scope="col">Terminal</th></tr></thead>
+          <thead><tr><th scope="col">Purpose</th><th scope="col">Model</th><th scope="col" className="num">Lane</th><th scope="col">Started</th><th scope="col">Status</th><th scope="col">Worktree</th><th scope="col">Terminal</th><th scope="col">Usage</th></tr></thead>
           <tbody>{d.active.map((w) => (
             <tr key={w.id}>
               <th scope="row" style={{ fontWeight: 500, color: 'var(--foreground)' }}>{w.roleLabel}</th>
@@ -70,6 +85,7 @@ export function OrcaSections({ d, history, idp }: { d: IssueOrcaView; history: O
               <td>{w.status ?? w.state ?? 'unknown'}</td>
               <td style={{ wordBreak: 'break-all' }}>{w.worktree ? <code>{w.worktree}</code> : '–'}</td>
               <td style={{ wordBreak: 'break-all' }}>{w.terminal ?? w.session ?? '–'}</td>
+              <td><UsageCell w={w} /></td>
             </tr>))}</tbody>
         </table></div>
       )}
@@ -78,7 +94,7 @@ export function OrcaSections({ d, history, idp }: { d: IssueOrcaView; history: O
       <h3 id={`${idp}-history`}>History</h3>
       {history.length === 0 ? <p className="muted">No finished workers yet.</p> : (
         <div className="scroll" tabIndex={0}><table>
-          <thead><tr><th scope="col">Purpose</th><th scope="col">Model</th><th scope="col">Started</th><th scope="col" className="num">Took</th><th scope="col">Outcome</th></tr></thead>
+          <thead><tr><th scope="col">Purpose</th><th scope="col">Model</th><th scope="col">Started</th><th scope="col" className="num">Took</th><th scope="col">Outcome</th><th scope="col">Usage</th></tr></thead>
           <tbody>{history.map((w) => (
             <tr key={w.id}>
               <th scope="row" style={{ fontWeight: 500, color: 'var(--foreground)' }}>{w.roleLabel}</th>
@@ -86,6 +102,7 @@ export function OrcaSections({ d, history, idp }: { d: IssueOrcaView; history: O
               <td>{when(w.launchedAt)}</td>
               <td className="num">{duration(w.durationMs)}</td>
               <td><span className={bad(w) ? 'full' : undefined}>{outcome(w)}</span></td>
+              <td><UsageCell w={w} /></td>
             </tr>))}</tbody>
         </table></div>
       )}

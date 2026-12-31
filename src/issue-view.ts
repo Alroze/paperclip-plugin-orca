@@ -5,6 +5,8 @@ import { ROLE_LABELS, type RoleKey } from './lanes.ts';
 import type { OrcaAgent } from './orca.ts';
 import type { OrcaService } from './service.ts';
 import type { WatchRow, WorkerRow } from './store.ts';
+import type { UsageStore } from './usage/store.ts';
+import { workerUsage, type WorkerUsage } from './usage/view.ts';
 
 export const HISTORY_LIMIT = 50;
 const LINK_LIMIT = 50;
@@ -37,6 +39,8 @@ export interface OrcaWorkerView {
   durationMs: number;
   closeReason: string | null;
   source: WorkerRow['source'];
+  /** Tokens and cost as Usage Pricing reported them; absent when the usage could not be read. */
+  usage?: WorkerUsage;
 }
 export interface ReviewLinkView {
   /** `reviewed-by`: another task's worker reviews this task. `reviews`: this task's worker reviews another task. */
@@ -123,7 +127,7 @@ export const emptyIssueView = (issueId: string, now: number, visible: boolean): 
 });
 
 /** Reads the task (the host decides what the plugin may see), then its workers; company scoped, bounded, indexed. */
-export async function issueOrca(svc: OrcaService, companyId: string, issueId: string): Promise<IssueOrcaView> {
+export async function issueOrca(svc: OrcaService, companyId: string, issueId: string, usage?: UsageStore): Promise<IssueOrcaView> {
   const d = svc.d;
   const now = d.now();
   const issue = await svc.issue(issueId, companyId);
@@ -140,7 +144,17 @@ export async function issueOrca(svc: OrcaService, companyId: string, issueId: st
   const identifiers = new Map<string, string | null>();
   for (const w of reviewers) identifiers.set(w.issueId, w.issueIdentifier);
   for (const w of [...open, ...closed]) if (w.reviewsIssueId && w.reviewsIssueId !== issueId && !identifiers.has(w.reviewsIssueId)) identifiers.set(w.reviewsIssueId, (await svc.issue(w.reviewsIssueId, companyId))?.identifier ?? null);
-  return buildIssueView({ issueId, now, open, closed: closed.filter((w) => !open.some((o) => o.id === w.id)), reviewers: reviewers.filter((w) => w.issueId !== issueId), agents, cliError, watches, identifiers });
+  const view = buildIssueView({ issueId, now, open, closed: closed.filter((w) => !open.some((o) => o.id === w.id)), reviewers: reviewers.filter((w) => w.issueId !== issueId), agents, cliError, watches, identifiers });
+  const workers = [...open, ...closed];
+  if (usage && workers.length) {
+    // A failed usage read leaves the rest of the tab as it is.
+    try {
+      const rows = await usage.list(companyId, { since: 0, workerIds: workers.map((w) => w.id) });
+      const byId = new Map(workers.map((w) => [w.id, w]));
+      for (const v of [...view.active, ...view.history]) v.usage = workerUsage(byId.get(v.id)!, rows);
+    } catch (e) { d.log.warn('usage read failed', { error: err(e) }); }
+  }
+  return view;
 }
 
 /** Task side panel availability: the "Orca" tab is offered for every task the plugin can read (also one without Orca work, so it can be opened). Reads only. */
