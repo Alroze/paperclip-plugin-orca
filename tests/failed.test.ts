@@ -217,6 +217,11 @@ describe('verdict hand-off (minute job)', () => {
     for (let i = 0; i < 5; i++) await tick(stuck);
     assert.equal(stuck.comments.filter((c) => c.body.startsWith('**Verdict task done**')).length, 1, 'one comment while the wake keeps failing');
     assert.notEqual(qa(stuck).handoffAt, null, 'given up after 3 failed wakes');
+    const blocked = setup();
+    blocked.fail.wakeMessage = 'Issue is blocked by unresolved blockers';
+    await tick(blocked);
+    assert.notEqual(qa(blocked).handoffAt, null, 'a blocked task is not retried; Paperclip wakes it when its blockers are done');
+    assert.equal(blocked.comments.filter((c) => c.body.startsWith('**Verdict task done**')).length, 1);
     const old = setup();
     qa(old).launchedAt = old.clock.t - 8 * 24 * 3_600_000;
     await tick(old);

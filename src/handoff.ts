@@ -36,6 +36,8 @@ const checkedBy = new WeakMap<OrcaService, Map<string, number>>();
 const postedBy = new WeakMap<OrcaService, Map<string, number>>();
 /** Wake attempts per target before the hand-off is given up (the comment is already on the task). */
 export const MAX_WAKE_ATTEMPTS = 3;
+/** Wake refusals that a retry cannot change: Paperclip wakes a blocked task itself when its blockers are done. */
+const FINAL_REFUSAL = /blocked by unresolved blockers|not wakeable in status|no assigned agent to wake/i;
 
 export interface HandoffTick { checked: number; woken: string[]; marked: number }
 
@@ -132,6 +134,11 @@ export async function handoffFor(svc: OrcaService, verdict: IssueInfo, judging: 
       woken.push(issue.identifier);
       log.info('verdict hand-off: waiting task woken', { verdictTask: verdict.identifier, task: issue.identifier, wakeQueued: r.queued });
     } catch (x) {
+      if (FINAL_REFUSAL.test(err(x))) {
+        posted.delete(postedKey);
+        log.info('verdict hand-off: wake refused, not retried', { verdictTask: verdict.identifier, issueId, reason: err(x) });
+        continue;
+      }
       const tries = posted.get(postedKey);
       if (tries !== undefined && tries + 1 >= MAX_WAKE_ATTEMPTS) {
         posted.delete(postedKey);

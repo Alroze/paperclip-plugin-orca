@@ -130,7 +130,7 @@ export interface Harness {
   privateIssues: Set<string>;
   /** Agents Paperclip refuses as acting agents (terminated). */
   goneAgents: Set<string>;
-  fail: { comment: boolean; wake: boolean; get: boolean; launch: boolean; close: boolean; rm: boolean; create: boolean }; cliCalls: { n: number };
+  fail: { comment: boolean; wake: boolean; get: boolean; launch: boolean; close: boolean; rm: boolean; create: boolean; wakeMessage?: string }; cliCalls: { n: number };
   orca: { worktrees: OrcaWorktree[]; terminals: TerminalRow[]; launched: Record<string, string>[]; closed: string[]; removed: string[]; sent: Record<string, unknown>[]; created: Record<string, string>[]; readText: string | Error;
     /** Rendered terminal screens by handle (missing = empty screen). */ screens: Record<string, string[] | Error> };
   git: { dirty: Set<string>; merged: Map<string, boolean>; error: Set<string>; gone: Set<string> }; logs: { level: string; m: string }[]; settings: Settings;
@@ -152,7 +152,7 @@ export function harness(over: Partial<Settings> = {}): Harness {
     if (goneAgents.has(o.actingAgentId)) throw new Error('Acting agent not found or not active in this company');
     return i.assigneeAgentId !== o.actingAgentId;
   };
-  const fail = { comment: false, wake: false, get: false, launch: false, close: false, rm: false, create: false };
+  const fail = { comment: false, wake: false, get: false, launch: false, close: false, rm: false, create: false } as Harness["fail"];
   const orca: Harness['orca'] = { worktrees: [REPO_WT], terminals: [{ handle: 'term_1', tabId: 'tab', leafId: 'leaf', worktreePath: WORKTREE }], launched: [], closed: [], removed: [], sent: [], created: [], readText: 'Result: done.', screens: {} };
   const git: Harness['git'] = { dirty: new Set(), merged: new Map(), error: new Set(), gone: new Set() };
   const cliCalls = { n: 0 };
@@ -179,6 +179,7 @@ export function harness(over: Partial<Settings> = {}): Harness {
         comments.push({ issueId, body, actingAgentId: o?.actingAgentId });
       },
       async wake(issueId, _c, o) {
+        if (fail.wakeMessage) throw new Error(fail.wakeMessage);
         if (fail.wake) throw new Error('Issue is not wakeable');
         // The host's idempotency key means the same key never queues a second run.
         const dup = wakes.some((w) => w.key === o.idempotencyKey);
