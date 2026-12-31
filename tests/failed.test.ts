@@ -211,6 +211,12 @@ describe('verdict hand-off (minute job)', () => {
     await tick(h);
     assert.equal(h.wakes.filter((w) => w.key.startsWith('orca-handoff')).length, 1);
     assert.notEqual(qa(h).handoffAt, null);
+    assert.equal(h.comments.filter((c) => c.body.startsWith('**Verdict task done**')).length, 1, 'a retried wake does not repeat the comment');
+    const stuck = setup();
+    stuck.fail.wake = true;
+    for (let i = 0; i < 5; i++) await tick(stuck);
+    assert.equal(stuck.comments.filter((c) => c.body.startsWith('**Verdict task done**')).length, 1, 'one comment while the wake keeps failing');
+    assert.notEqual(qa(stuck).handoffAt, null, 'given up after 3 failed wakes');
     const old = setup();
     qa(old).launchedAt = old.clock.t - 8 * 24 * 3_600_000;
     await tick(old);

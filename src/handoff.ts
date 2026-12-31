@@ -32,6 +32,10 @@ export const pendingHandoff = (w: WorkerRow, now: number): boolean =>
 
 /** When each verdict task was last read, per service, so the per-tick budget rotates through them. */
 const checkedBy = new WeakMap<OrcaService, Map<string, number>>();
+/** Hand-off targets already commented on, per service, with the failed wake attempts since, so a retry never repeats the comment. */
+const postedBy = new WeakMap<OrcaService, Map<string, number>>();
+/** Wake attempts per target before the hand-off is given up (the comment is already on the task). */
+export const MAX_WAKE_ATTEMPTS = 3;
 
 export interface HandoffTick { checked: number; woken: string[]; marked: number }
 
@@ -105,6 +109,9 @@ export async function handoffFor(svc: OrcaService, verdict: IssueInfo, judging: 
   const roles = [...new Set(judging.map((w) => ROLE[w.purpose!] ?? w.purpose!))].join('/');
 
   for (const [issueId, t] of targets) {
+    const postedKey = `${verdict.id}:${issueId}:${key}`;
+    let posted = postedBy.get(svc);
+    if (!posted) { posted = new Map(); postedBy.set(svc, posted); }
     try {
       const found = await readTarget(svc, issueId, companyId, t.hint);
       if (!found) { log.info('verdict hand-off skipped: waiting task not visible', { verdictTask: verdict.identifier, issueId }); continue; }
@@ -112,15 +119,26 @@ export async function handoffFor(svc: OrcaService, verdict: IssueInfo, judging: 
       if (CLOSED.has(issue.status) || !issue.assigneeAgentId) continue;
       if (verdict.assigneeAgentId && issue.assigneeAgentId === verdict.assigneeAgentId) continue;
       const title = verdict.title ? ` "${verdict.title}"` : '';
+      if (!posted.has(postedKey)) {
       await issues.comment(issue.id, [
         `**Verdict task done** (automated Orca bridge, ${new Date(svc.d.now()).toISOString().slice(0, 16).replace('T', ' ')} UTC)`,
         `- ${link(verdict.identifier)}${title} was marked done; ${t.why} (${roles} verdict task).`,
         `Read its final comment for the verdict and continue the hand-off on this task. Plugin comments wake no one, so this task's assignee is woken explicitly.`,
       ].join('\n'), companyId, acting);
+      posted.set(postedKey, 0);
+      }
       const r = await issues.wake(issue.id, companyId, { reason: 'orca_verdict_task_done', idempotencyKey: `orca-handoff:${verdict.id}:${issue.id}:${key}`, ...acting });
+      posted.delete(postedKey);
       woken.push(issue.identifier);
       log.info('verdict hand-off: waiting task woken', { verdictTask: verdict.identifier, task: issue.identifier, wakeQueued: r.queued });
     } catch (x) {
+      const tries = posted.get(postedKey);
+      if (tries !== undefined && tries + 1 >= MAX_WAKE_ATTEMPTS) {
+        posted.delete(postedKey);
+        log.warn('verdict hand-off: wake given up after the comment was posted', { verdictTask: verdict.identifier, issueId, error: err(x) });
+        continue;
+      }
+      if (tries !== undefined) posted.set(postedKey, tries + 1);
       failed = true;
       log.warn('verdict hand-off failed for a waiting task', { verdictTask: verdict.identifier, issueId, error: err(x) });
     }
