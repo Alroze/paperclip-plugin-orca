@@ -174,7 +174,8 @@ export class Ops {
     const role = purpose as Role;
     const open = await this.d.store.listWorkers(run.companyId, { open: true });
     const now = this.d.now();
-    const counts = launchesToday(s, await this.d.store.listWorkers(run.companyId, { launchedSince: utcDayStart(now) }), now);
+    const today = await this.d.store.listWorkers(run.companyId, { launchedSince: utcDayStart(now) });
+    const counts = launchesToday(s, today, now);
     const occ = occupancy(s, open, agents, now);
     const room = makeRoom(s, role, open, agents, now, counts, occ);
 
@@ -186,7 +187,7 @@ export class Ops {
     const found = judging ? await this.implementers(s, run.companyId, role, str(p.reviews), t.issue, tree.path) : null;
     if (found && 'error' in found) return fail(found.error);
     if (found) judged = found.unknownModel ? { kind: 'unknown' } : { kind: 'implementers', implementers: found.implementers };
-    const pctx: PickCtx = { s, role, data, judged, occ, open, agents, now, counts, limited: limitedList(p.limited) };
+    const pctx: PickCtx = { s, role, data, judged, occ, open, agents, now, counts, today, limited: limitedList(p.limited) };
 
     // Capacity refusals (busy lanes, used-up daily limit) leave a waiter and say so; policy refusals do not, a free lane cannot fix them.
     // An explicit request refused for room waits only when nothing else that fits has room now (else the refusal names what does).

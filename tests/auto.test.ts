@@ -46,6 +46,16 @@ describe('auto lane picking', () => {
     const e = (await auto(h, { worktree: '/wt/b', data: 'sensitive' })).error!;
     assert.match(e, /lane 1 omniroute\/nvidia-free: refuses sensitive data; lane 2 codex-smart: busy \(ALR-123\)\. The work waits/);
   });
+  test('0.16.0: spreads work evenly: a freed lane that was used today waits behind free lanes with fewer launches', async () => {
+    const h = multi({ lanes: L });
+    assert.deepEqual(picked(await auto(h, { worktree: '/wt/a' })), ['codex-smart', 1, true]);
+    h.store.workers[0]!.sessionId = 'gone'; // lane 1 is free again, with 1 launch today
+    assert.deepEqual(picked(await auto(h, { worktree: '/wt/b' })), ['omniroute/nvidia-free', 2, true], 'not lane 1 again');
+    h.store.workers[1]!.sessionId = 'gone';
+    assert.deepEqual(picked(await auto(h, { worktree: '/wt/c' })), ['omniroute/nvidia-free', 3, true], 'lane 3 has no launches yet');
+    h.store.workers[2]!.sessionId = 'gone';
+    assert.deepEqual(picked(await auto(h, { worktree: '/wt/d' })), ['codex-smart', 1, true], 'all equal: least recently used lane');
+  });
   test('daily limits skip a lane', async () => {
     const h = multi({ lanes: L, providers: withLimits({ openai: { implement: 1 } }) });
     assert.deepEqual(picked(await auto(h, { worktree: '/wt/a' })), ['codex-smart', 1, true]);

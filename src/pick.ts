@@ -1,8 +1,9 @@
 // Automatic lane picking (0.7.0) and the per-lane verdicts behind it. Pure.
-// Auto walks the lanes of the purpose in order (or models[] in order when lanes are not set) and takes the first free one
+// Auto considers the lanes of the purpose (or models[] in order when lanes are not set); since 0.16.0 it takes the free lane
+// with the fewest launches of that role today (then least recently used, then lane order), among those
 // whose model passes every check an explicit launch makes: role, data rule, independence/review rules, daily limit, backup rule.
 import { entriesFor, entryKey, providerOf, rolesOf, type ModelEntry, type Role, type Settings } from './config.ts';
-import { dailyFull, dailyText, dailyUse, inLane, isRunning, roleWord, type Occupancy } from './capacity.ts';
+import { countsToday, dailyFull, dailyText, dailyUse, inLane, isRunning, roleWord, utcDayStart, workerRole, type Occupancy } from './capacity.ts';
 import { allowedFor, type Judged } from './policy.ts';
 import type { OrcaAgent } from './orca.ts';
 import type { WorkerRow } from './store.ts';
@@ -12,6 +13,8 @@ export interface PickCtx {
   occ: Occupancy | null; open: WorkerRow[]; agents: OrcaAgent[]; now: number; counts: Map<string, number>;
   /** Provider ids the caller reports as usage-limited right now (e.g. a Claude usage limit): treated as not allowed. */
   limited?: string[];
+  /** Workers launched today (0.16.0): auto spreads work evenly over the free lanes that fit. Absent: first fitting lane in order. */
+  today?: WorkerRow[];
 }
 export interface Verdict {
   /** Lane number (lanes set) or null (models[] order). */
@@ -84,12 +87,29 @@ export function verdicts(c: PickCtx): Verdict[] {
   });
 }
 
+/**
+ * Even spread (0.16.0): among the lanes that fit, take the one with the fewest launches of this role today, then the one
+ * used least recently, then lane order. Without lanes (models[] order) or without today's workers, keeps the given order.
+ */
+export function spread(c: PickCtx, fits: Verdict[]): Verdict[] {
+  if (!c.occ || !c.today || fits.length < 2) return fits;
+  const start = utcDayStart(c.now);
+  const use = new Map<number, { n: number; last: number }>();
+  for (const w of c.today) {
+    if (w.lane === null || workerRole(w) !== c.role || !countsToday(w, start)) continue;
+    const u = use.get(w.lane) ?? { n: 0, last: 0 };
+    u.n++; u.last = Math.max(u.last, w.launchedAt); use.set(w.lane, u);
+  }
+  const get = (v: Verdict) => use.get(v.lane ?? -1) ?? { n: 0, last: 0 };
+  return fits.map((v, i) => ({ v, i })).sort((a, b) => get(a.v).n - get(b.v).n || get(a.v).last - get(b.v).last || a.i - b.i).map((x) => x.v);
+}
+
 /** The first lane (or model) auto would take now, or a refusal naming what was tried and why each did not fit. */
 export function autoPick(c: PickCtx): Pick {
   const word = roleWord(c.role);
   if (c.occ && !c.occ[c.role].slots.length) return { ok: false, waits: false, error: `Refused: no ${word} lanes are set in the Orca settings.` };
   const vs = verdicts(c);
-  const hit = vs.find((v) => v.fits);
+  const hit = spread(c, vs.filter((v) => v.fits))[0];
   if (hit) return { ok: true, entry: c.s.models.find((m) => entryKey(m) === hit.key)!, lane: hit.lane };
   if (!vs.length) return { ok: false, waits: false, error: `Refused: no model has the ${word} role in the Orca settings.` };
   const tried = vs.map((v) => `${v.lane !== null ? `lane ${v.lane} ` : ''}${v.model}${v.backup ? ' (backup)' : ''}: ${v.why}`).join('; ');

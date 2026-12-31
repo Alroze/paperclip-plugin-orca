@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.0 (2026-12-31)
+
+- Auto lane picking spreads work evenly. Among the free lanes whose model may take the work, it now takes the one with the fewest launches of that role today, then the least recently used, then lane order. Before, it always took the first free lane, so low-numbered lanes did most of the work. Backup-lane, independence, sensitive-data and daily-limit rules are unchanged.
+
 ## 0.15.0 (2026-12-31)
 
 - Worktree cleanup no longer depends only on a merge into main. A clean worktree whose task has been done or cancelled for 6 hours or more is removed too: squash merges, review/QA/security worktrees and abandoned attempts were never "merged", so 256 worktrees of done tasks (about 47 GB of workspaces in total) had piled up. Orca keeps the local branch, so no commit is lost. Worktrees with uncommitted or untracked changes are still kept.
