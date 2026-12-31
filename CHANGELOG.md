@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.0 (2026-12-31)
+
+- Worktree cleanup no longer depends only on a merge into main. A clean worktree whose task has been done or cancelled for 6 hours or more is removed too: squash merges, review/QA/security worktrees and abandoned attempts were never "merged", so 256 worktrees of done tasks (about 47 GB of workspaces in total) had piled up. Orca keeps the local branch, so no commit is lost. Worktrees with uncommitted or untracked changes are still kept.
+- A tracked worktree that is already gone from disk stops being tracked (`missing_on_disk`) instead of being re-checked forever.
+- The task is read only when the merge rule alone cannot decide; worktrees with no tracked worker are re-checked every 10 minutes, not every tick.
+
 ## 0.14.0
 
 - **Auto-review chain.** `orca_worker_launch` takes an optional `autoReview {brief, verify}` for implementation workers. When that worker finishes with a result, the plugin launches the independent review itself, in the same worktree, with the same data class and `reviews` set to the implementation worker; lane picking, independence and daily limits apply as for any launch. The assignee is not woken for the implementation (the review's finish wakes them), which saves a run that would only launch the review. If the review cannot start (no lane, task reassigned, a refusal), the task says why and the assignee is woken at once. The request is tried once. Failed or attention outcomes never chain.

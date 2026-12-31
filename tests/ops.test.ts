@@ -323,6 +323,33 @@ describe('automatic worktree removal', () => {
     h.clock.t += 11 * 60_000; await h.svc.poll();
     assert.deepEqual(h.orca.removed, [WORKTREE], 'removed once every check passes');
   });
+  test('0.15.0: a clean worktree of a task done for 6 hours is removed even when not merged; dirty or recently done is kept', async () => {
+    const h = harness();
+    await closedWorker(h);
+    await tick(h);
+    assert.deepEqual(h.orca.removed, [], 'task still open, branch not merged');
+    h.issues.set(ISSUE, { ...h.issues.get(ISSUE)!, status: 'done', completedAt: h.clock.t });
+    h.clock.t += 11 * 60_000; await h.svc.poll();
+    assert.deepEqual(h.orca.removed, [], 'done for less than 6 hours');
+    h.git.dirty.add(WORKTREE);
+    h.clock.t += 7 * 3_600_000; await h.svc.poll();
+    assert.deepEqual(h.orca.removed, [], 'dirty worktree is kept');
+    h.git.dirty.clear();
+    h.clock.t += 11 * 60_000; await h.svc.poll();
+    assert.deepEqual(h.orca.removed, [WORKTREE]);
+    assert.equal(h.store.trees[0]!.removeReason, 'task_done_clean');
+  });
+  test('0.15.0: a cancelled task\'s worktree with no tracked worker is removed; a worktree missing on disk stops being tracked', async () => {
+    const h = harness();
+    h.issues.set(ISSUE, { ...h.issues.get(ISSUE)!, status: 'cancelled', completedAt: null, updatedAt: h.clock.t - 7 * 3_600_000 });
+    await h.store.upsertWorktree({ id: 'bbbbbbbb-0000-4000-8000-000000000002', companyId: COMPANY, issueId: ISSUE, issueIdentifier: 'ALR-123', agentId: AGENT, repo: null, name: 'lonely', path: '/wt/lonely', createdByPlugin: true, createdAt: 0, nextCheckAt: null, removingAt: null, removedAt: null, removeReason: null });
+    await h.store.upsertWorktree({ id: 'bbbbbbbb-0000-4000-8000-000000000003', companyId: COMPANY, issueId: ISSUE, issueIdentifier: 'ALR-123', agentId: AGENT, repo: null, name: 'gone', path: '/wt/gone', createdByPlugin: true, createdAt: 0, nextCheckAt: null, removingAt: null, removedAt: null, removeReason: null });
+    h.git.gone.add('/wt/gone');
+    await tick(h);
+    assert.deepEqual(h.orca.removed, ['/wt/lonely'], 'only the existing one goes through Orca');
+    assert.equal(h.store.trees.find((t) => t.path === '/wt/gone')!.removeReason, 'missing_on_disk');
+    assert.equal(h.store.trees.find((t) => t.path === '/wt/lonely')!.removeReason, 'task_done_clean');
+  });
   test('waits while a worker session is still open, and never removes a worktree with no tracked worker', async () => {
     const h = harness();
     h.git.merged.set(WORKTREE, true);

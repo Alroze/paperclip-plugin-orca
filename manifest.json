@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.14.0",
+  "version": "0.15.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -552,7 +552,7 @@
       },
       "autoRemoveMergedWorktrees": {
         "type": "boolean",
-        "title": "Remove merged, clean worktrees automatically",
+        "title": "Remove clean worktrees automatically: merged into main, or the task done or cancelled for 6+ hours (the local branch is kept)",
         "default": true
       },
       "mainBranches": {

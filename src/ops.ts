@@ -22,6 +22,9 @@ const NEVER_STARTED_MS = 2 * 60 * 60_000;
 /** After a worktree fails a removal check it is looked at again after this long. */
 const RECHECK_MS = 10 * 60_000;
 const MAX_REMOVALS_PER_TICK = 3;
+// 0.15.0: a clean worktree of a task that has been done or cancelled this long is removed even when its branch is not
+// merged into main (squash merges, review/QA worktrees, abandoned attempts). Orca keeps the local branch, so no commit is lost.
+const DONE_TASK_GRACE_MS = 6 * HOUR;
 const READ_LIMIT = 6000;
 // Moved to capacity.ts in 0.6.0; re-exported for existing importers.
 export { STARTING_GRACE_MS, inLane, isImpl, isRunning, workerRole } from './capacity.ts';
@@ -658,7 +661,16 @@ export class Ops {
     o: { requireClosedWorkers: boolean }): Promise<{ removed: true; into: string } | { removed: false; reason: string; recheckLater?: boolean }> {
     const { store, git } = { store: this.d.store, git: this.d.git(s) };
     const workers = (await store.listWorkers(row.companyId)).filter((w) => w.worktree === row.path);
-    if (o.requireClosedWorkers && !workers.length) return { removed: false, reason: 'no worker was launched or watched in it' };
+    // A worktree that is already gone from disk holds nothing: stop tracking it.
+    if (isAbs(row.path) && !(await git.pathExists(row.path))) {
+      if (workers.some((w) => w.closedAt === null) || agents.some((a) => worktreePath(a) === row.path && a.state !== 'done')) return { removed: false, reason: 'missing on disk but a worker still points at it', recheckLater: true };
+      await store.finishWorktreeRemove(row.id, 'missing_on_disk', this.d.now());
+      return { removed: true, into: 'missing' };
+    }
+    // Read the task only when the merge rule alone can't decide (no tracked worker, or not merged).
+    let taskDone: boolean | null = null;
+    const isTaskDone = async () => (taskDone ??= o.requireClosedWorkers ? await this.doneLongEnough(row) : false);
+    if (o.requireClosedWorkers && !workers.length && !(await isTaskDone())) return { removed: false, reason: 'no worker was launched or watched in it', recheckLater: true };
     if (o.requireClosedWorkers && workers.some((w) => w.closedAt === null)) return { removed: false, reason: 'a worker session is still open' };
     const live = agents.find((a) => worktreePath(a) === row.path && a.state !== 'done');
     if (live) return { removed: false, reason: `a worker in it is ${live.state}` };
@@ -671,7 +683,8 @@ export class Ops {
       if (!(await git.isClean(row.path))) return { removed: false, reason: 'it has uncommitted or untracked changes', recheckLater: true };
       verdict = await git.mergedIntoMain(row.path, main);
     } catch (e) { return { removed: false, reason: `git could not check it (${err(e)})`, recheckLater: true }; }
-    if (!verdict.merged) return { removed: false, reason: verdict.reason ?? 'its branch is not merged into main', recheckLater: true };
+    if (!verdict.merged && !(await isTaskDone())) return { removed: false, reason: verdict.reason ?? 'its branch is not merged into main', recheckLater: true };
+    const how = verdict.merged ? 'merged_clean' : 'task_done_clean';
     if (!(await store.claimWorktreeRemove(row.id, this.d.now(), STALE_CLAIM_MS))) return { removed: false, reason: 'another removal is in progress' };
     try {
       await cli.worktreeRemove(row.path);
@@ -679,11 +692,20 @@ export class Ops {
       await store.releaseWorktreeRemove(row.id);
       return { removed: false, reason: `Orca refused the removal (${err(e)})`, recheckLater: true };
     }
-    await store.finishWorktreeRemove(row.id, 'merged_clean', this.d.now());
+    await store.finishWorktreeRemove(row.id, how, this.d.now());
     for (const w of workers) if (w.closedAt === null) await store.finishWorkerClose(w.id, 'worktree_removed', this.d.now());
-    this.d.log.info('worktree removed', { task: row.issueIdentifier, path: row.path, into: verdict.into });
-    await this.comment(row, `Orca worktree \`${row.path}\` removed: branch merged into ${verdict.into}, clean. The local branch is kept.`);
-    return { removed: true, into: verdict.into ?? 'main' };
+    this.d.log.info('worktree removed', { task: row.issueIdentifier, path: row.path, into: verdict.into, how });
+    if (verdict.merged) await this.comment(row, `Orca worktree \`${row.path}\` removed: branch merged into ${verdict.into}, clean. The local branch is kept.`);
+    return { removed: true, into: verdict.into ?? 'task done' };
+  }
+
+  /** True when the worktree's task has been done or cancelled for at least DONE_TASK_GRACE_MS. Unknown or unreadable: false. */
+  private async doneLongEnough(row: WorktreeRow): Promise<boolean> {
+    let issue: IssueInfo | null = null;
+    try { issue = (await this.svc.rowIssue(row))?.issue ?? null; } catch { return false; }
+    if (!issue || !CLOSED.has(issue.status)) return false;
+    const since = issue.completedAt ?? issue.updatedAt ?? null;
+    return since !== null && this.d.now() - since >= DONE_TASK_GRACE_MS;
   }
 
   /** Called when a watch is closed by the poller. Finished: start the collect/close clock. Closed or expired: stop tracking the worker. */

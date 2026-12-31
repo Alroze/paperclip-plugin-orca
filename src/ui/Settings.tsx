@@ -307,7 +307,7 @@ function CleanupCard({ s, set }: { s: Draft; set: (f: (d: Draft) => Draft) => vo
       <label className="row"><input type="checkbox" checked={s.autoCloseSessions} onChange={(e) => set((d) => ({ ...d, autoCloseSessions: e.target.checked }))} /> Close finished worker sessions automatically</label>
       <label className="row">Close an uncollected finished session after
         <input type="number" min={1} value={s.closeAfterHours} aria-label="Hours before closing" onChange={(e) => set((d) => ({ ...d, closeAfterHours: Math.max(1, Math.floor(Number(e.target.value)) || 1) }))} /> hours</label>
-      <label className="row"><input type="checkbox" checked={s.autoRemoveMergedWorktrees} onChange={(e) => set((d) => ({ ...d, autoRemoveMergedWorktrees: e.target.checked }))} /> Remove worktrees whose branch is merged into main and that are clean</label>
+      <label className="row"><input type="checkbox" checked={s.autoRemoveMergedWorktrees} onChange={(e) => set((d) => ({ ...d, autoRemoveMergedWorktrees: e.target.checked }))} /> Remove clean worktrees: branch merged into main, or task done or cancelled for 6+ hours (local branch kept)</label>
       <h3>Finished sessions the plugin did not launch</h3>
       <p className="hint">Closes Orca terminal sessions that are done and idle, whose worktree is clean and under a workspace folder, with no other live session in it and no plugin watch or worker. Role bots and kept patterns are never closed. Worktrees are not removed by this.</p>
       <label className="row"><input type="checkbox" checked={s.autoCloseUntrackedSessions} onChange={(e) => set((d) => ({ ...d, autoCloseUntrackedSessions: e.target.checked }))} /> Close them automatically</label>
