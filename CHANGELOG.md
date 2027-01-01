@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.20.0
+
+- **Two-step planning in the check loop.** The plan role (Opus) now does the hard thinking: it studies the code and writes the approach (design decisions, rejected alternatives, risks, coarse steps) with no checklist. A new **plan detail** role (Sonnet) then turns that approach into the fine-grained checklist that smaller models implement. After that, the independent plan review and the build rounds run as before. The reviewer is checked for independence against the checklist writer.
+- `loop.complex` (default true). Set it to false for a small, well-understood fix: the plan detail role writes the whole plan and the plan role is not used, which saves Opus.
+- A plan file that already has an approach but no checklist starts at the plan detail step.
+- New role `detail` in lanes, daily limits, the settings page and the Lanes and History pages.
+
 ## 0.19.4
 
 - Every round's brief now says plainly that the git-ignored plan file must still be edited, and that each finished item must be ticked, including items an earlier round already did. Workers on ALR-1051 and ALR-1558 did the work but left the boxes empty.

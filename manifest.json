@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.19.4",
+  "version": "0.20.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -231,9 +231,10 @@
               "review",
               "qa",
               "security",
-              "plan"
+              "plan",
+              "detail"
             ],
-            "description": "What the worker is for (default implement). plan = planning, architecture or investigation that writes no change. The model must have this role."
+            "description": "What the worker is for (default implement). plan = planning, architecture or investigation that writes no change; detail = turning a plan approach into a detailed checklist (used by the check loop). The model must have this role."
           },
           "reviews": {
             "type": "string",
@@ -291,6 +292,10 @@
               "plan": {
                 "type": "string",
                 "description": "Plan file inside the worktree (default .orca-plan/<task>.md, never committed). If it already has unchecked '- [ ]' items (for example written by the Tech Lead), the planning phase is skipped."
+              },
+              "complex": {
+                "type": "boolean",
+                "description": "Default true: Opus writes the approach (analysis, design decisions, risks, coarse steps), then Sonnet turns it into the detailed checklist. Set false for a small, well-understood fix: Sonnet writes the whole plan and Opus is not used."
               }
             },
             "description": "Implementation only. Plan first, then build until green (see the tool description). The brief is the specification: what to build, constraints, files in scope, acceptance criteria."
@@ -392,7 +397,8 @@
               "review",
               "qa",
               "security",
-              "plan"
+              "plan",
+              "detail"
             ],
             "description": "Only this role, and mark which lanes fit a launch for it."
           },
@@ -472,7 +478,8 @@
               "review",
               "qa",
               "security",
-              "plan"
+              "plan",
+              "detail"
             ],
             "description": "Role whose lanes change."
           },
@@ -641,7 +648,8 @@
                   "review",
                   "qa",
                   "security",
-                  "plan"
+                  "plan",
+                  "detail"
                 ]
               }
             },
@@ -667,6 +675,10 @@
                   "minimum": 0
                 },
                 "plan": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "detail": {
                   "type": "integer",
                   "minimum": 0
                 }
@@ -714,7 +726,8 @@
                   "review",
                   "qa",
                   "security",
-                  "plan"
+                  "plan",
+                  "detail"
                 ]
               }
             },
@@ -838,6 +851,26 @@
             }
           },
           "plan": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "description": "agent:model of a listed model, e.g. codex:codex-smart."
+                },
+                "backup": {
+                  "type": "boolean",
+                  "description": "Backup lane: used only when no main lane of the role has a model allowed for the work (role, data rule, independence, daily limit). Busy main lanes do not open it."
+                }
+              }
+            }
+          },
+          "detail": {
             "type": "array",
             "items": {
               "type": "object",
@@ -985,6 +1018,11 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 50
+          },
+          "detail": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
           }
         },
         "default": {
@@ -992,7 +1030,8 @@
           "review": 6,
           "qa": 4,
           "security": 4,
-          "plan": 2
+          "plan": 2,
+          "detail": 2
         }
       },
       "capacityMaxConcurrentCap": {

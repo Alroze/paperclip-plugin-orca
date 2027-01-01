@@ -8,7 +8,7 @@ const CODEX = { agent: 'codex', model: 'codex-smart' };
 const NV = { agent: 'opencode', model: 'omniroute/nvidia-free' };
 const HAIKU = { agent: 'claude', model: 'claude-haiku-5-5' };
 const C = 'codex:codex-smart', N = 'opencode:omniroute/nvidia-free', S = 'claude:claude-sonnet-5-6';
-const lanes = (l: Partial<RoleLanes>): RoleLanes => ({ implement: [], review: [], qa: [], security: [], plan: [], ...l });
+const lanes = (l: Partial<RoleLanes>): RoleLanes => ({ implement: [], review: [], qa: [], security: [], plan: [], detail: [], ...l });
 const withLimits = (limits: Record<string, Provider['dailyLimits']>): Provider[] => DEFAULTS.providers.map((p) => (limits[p.id] ? { ...p, dailyLimits: limits[p.id] } : p));
 function multi(over: Partial<Settings> = {}): Harness {
   const h = harness(over);

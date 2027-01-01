@@ -21,7 +21,8 @@ const STATUS: Record<LoopStatus, { label: string; colour: string }> = {
 };
 
 function stepLabel(s: LoopStepView): string {
-  if (s.phase === 'plan') return `Plan${s.planRound > 1 ? ` (attempt ${s.planRound})` : ''}`;
+  if (s.phase === 'plan') return `Approach${s.planRound > 1 ? ` (attempt ${s.planRound})` : ''}`;
+  if (s.phase === 'detail') return `Plan detail${s.planRound > 1 ? ` (attempt ${s.planRound})` : ''}`;
   if (s.phase === 'planReview') return 'Plan review';
   return `Build round ${s.round}`;
 }

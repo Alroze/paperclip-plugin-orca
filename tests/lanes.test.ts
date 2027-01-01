@@ -36,7 +36,7 @@ describe('lanes-status data', () => {
     assert.deepEqual(r.cli, { ok: true, error: null });
     assert.equal(h.cliCalls.n, 1, 'one CLI list per request');
     assert.deepEqual(r.roles.map((x) => [x.role, x.label, x.active, x.open]), [
-      ['implement', 'Development', 2, 3], ['review', 'Review', 1, 1], ['qa', 'QA', 1, 1], ['security', 'Security', 1, 1], ['plan', 'Plan', 0, 0],
+      ['implement', 'Development', 2, 3], ['review', 'Review', 1, 1], ['qa', 'QA', 1, 1], ['security', 'Security', 1, 1], ['plan', 'Plan', 0, 0], ['detail', 'Plan detail', 0, 0],
     ]);
     const nv = lane(r, 'opencode:omniroute/nvidia-free');
     assert.deepEqual([nv.active, nv.maxConcurrent, nv.open, nv.providerName], [2, 3, 3, 'NVIDIA']);

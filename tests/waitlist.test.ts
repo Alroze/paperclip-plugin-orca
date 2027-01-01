@@ -17,7 +17,7 @@ const MIN = 60_000;
 const I2 = 'cccccccc-0000-4000-8000-000000000002', I3 = 'cccccccc-0000-4000-8000-000000000003';
 const RUN2: RunCtx = { ...RUN, agentId: OTHER_AGENT };
 const QUEUED = /\nQueued: the Orca plugin will wake you on this task when a (\w+) lane frees \(or the daily limit resets\)\. Don't poll or retry before then\.$/;
-const lanes = (l: Partial<RoleLanes>): RoleLanes => ({ implement: [], review: [], qa: [], security: [], plan: [], ...l });
+const lanes = (l: Partial<RoleLanes>): RoleLanes => ({ implement: [], review: [], qa: [], security: [], plan: [], detail: [], ...l });
 const withLimits = (limits: Record<string, Provider['dailyLimits']>): Provider[] => DEFAULTS.providers.map((p) => (limits[p.id] ? { ...p, dailyLimits: limits[p.id] } : p));
 
 /** Several worktrees, nothing listed in Orca, and two more tasks: ALR-200 (assigned to AGENT) and ALR-201 (assigned to OTHER_AGENT). */
@@ -137,7 +137,7 @@ describe('capacity refusals queue, policy refusals do not', () => {
   test('autoPick marks which refusals wait', () => {
     const s = { ...DEFAULTS, lanes: lanes({ implement: [{ model: C }] }) };
     const ctx = { s, role: 'implement' as const, data: 'code', judged: { kind: 'none' as const }, open: [], agents: [], now: 0, counts: new Map<string, number>() };
-    const busyOcc = { ...Object.fromEntries((['implement', 'review', 'qa', 'security', 'plan'] as const).map((r) => [r, { slots: [], overflow: [] }])),
+    const busyOcc = { ...Object.fromEntries((['implement', 'review', 'qa', 'security', 'plan', 'detail'] as const).map((r) => [r, { slots: [], overflow: [] }])),
       implement: { slots: [{ role: 'implement' as const, n: 1, model: C, backup: false, worker: { issueIdentifier: 'X' } as never }], overflow: [] } } as never;
     const busy = autoPick({ ...ctx, occ: busyOcc });
     assert.equal(busy.ok, false); assert.equal(!busy.ok && busy.waits, true);

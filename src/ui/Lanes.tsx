@@ -21,7 +21,7 @@ const duration = (ms: number): string => {
 const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 /** "Waiting: n" for a role's stat, with the oldest wait when any. */
 const waitText = (r: RoleCount, at: number) => `Waiting: ${r.waiting}${r.waiting && r.oldestWaitAt !== null ? ` (oldest ${duration(at - r.oldestWaitAt)})` : ''}`;
-const SHORT: Record<RoleKey, string> = { implement: 'development', review: 'review', qa: 'QA', security: 'security', plan: 'plan', none: 'watched' };
+const SHORT: Record<RoleKey, string> = { implement: 'development', review: 'review', qa: 'QA', security: 'security', plan: 'plan', detail: 'plan detail', none: 'watched' };
 
 function Icon() {
   return (

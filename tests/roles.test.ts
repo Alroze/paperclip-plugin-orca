@@ -22,7 +22,7 @@ describe('defaults and settings', () => {
     const s = DEFAULTS;
     const roles = (agent: string, model: string) => rolesOf(s, entriesFor(s, agent, model)[0]!);
     assert.deepEqual(roles('claude', 'claude-haiku-5-5'), ['implement'], 'inherits Anthropic');
-    assert.deepEqual(roles('claude', 'claude-sonnet-5-6'), ['review', 'qa', 'security', 'plan'], 'overrides it');
+    assert.deepEqual(roles('claude', 'claude-sonnet-5-6'), ['review', 'qa', 'security', 'plan', 'detail'], 'overrides it');
     assert.deepEqual(roles('opencode', 'omniroute/at-developer'), [], 'an empty override means no role');
     assert.deepEqual(roles('opencode', 'omniroute/strata-qwen4'), ['implement', 'qa', 'security']);
   });
@@ -37,7 +37,7 @@ describe('defaults and settings', () => {
     assert.equal(by('omniroute/nvidia-free').maxConcurrent, 3);
     assert.equal(by('omniroute/nvidia-free').sensitive, 'never');
     assert.equal(by('omniroute/strata-qwen4').sensitive, 'allowed');
-    assert.deepEqual(rolesOf(s, by('claude-haiku-5-5')), ['implement', 'review', 'qa', 'security', 'plan']);
+    assert.deepEqual(rolesOf(s, by('claude-haiku-5-5')), ['implement', 'review', 'qa', 'security', 'plan', 'detail']);
     assert.equal(checkLaunch(s, 'opencode', 'omniroute/nvidia-free', 'sensitive').ok, false);
   });
   test('garbage falls back to the defaults', () => {

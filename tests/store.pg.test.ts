@@ -171,7 +171,7 @@ describe('PgStore', { skip }, () => {
     assert.deepEqual(await store.upsertWaiter(nw, ID(43), t0 + 500_000), { id: ID(43), refreshed: false, wakeCount: 0 }, 'a closed waiter does not block a new one');
   });
   test('capacity overlay is compare-and-set; capacity changes are listed newest first and company scoped', async () => {
-    const lanes = { implement: [{ model: 'codex:codex-smart' }], review: [], qa: [], security: [], plan: [] };
+    const lanes = { implement: [{ model: 'codex:codex-smart' }], review: [], qa: [], security: [], plan: [], detail: [] };
     assert.equal(await store.getCapacityOverlay(COMPANY), null);
     assert.equal(await store.putCapacityOverlay(COMPANY, 0, { baseHash: 'h1', lanes, maxConcurrent: { k: 3 } }, 1_000), true);
     assert.equal(await store.putCapacityOverlay(COMPANY, 0, { baseHash: 'h2', lanes, maxConcurrent: {} }, 2_000), false, 'insert loses to the existing row');

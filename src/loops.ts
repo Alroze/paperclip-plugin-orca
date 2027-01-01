@@ -17,13 +17,14 @@ export interface LoopView {
 export interface LoopsView { generatedAt: number; loops: LoopView[]; counts: Record<'running' | 'green' | 'stopped', number> }
 
 const WINDOW_MS = 48 * 3_600_000;
-const PHASE_WORD: Record<LoopSpec['phase'], string> = { plan: 'plan', planReview: 'plan review', build: 'build' };
+const PHASE_WORD: Record<LoopSpec['phase'], string> = { plan: 'approach', detail: 'plan detail', planReview: 'plan review', build: 'build' };
 
 function statusOf(last: LoopStepView, spec: LoopSpec, reviewOpen: boolean): { status: LoopStatus; text: string } {
   if (last.state === 'checking') return { status: 'checking', text: `running checks after round ${last.round} of ${spec.maxRounds}` };
   if (last.state === 'pending') {
     if (last.closedAt !== null) return { status: 'lost', text: `${PHASE_WORD[last.phase]} worker closed without a loop step` };
-    if (last.phase === 'plan') return { status: 'planning', text: `planning (attempt ${last.planRound} of ${PLAN_ROUNDS})` };
+    if (last.phase === 'plan') return { status: 'planning', text: `planning the approach (attempt ${last.planRound} of ${PLAN_ROUNDS})` };
+    if (last.phase === 'detail') return { status: 'planning', text: `detailing the plan (attempt ${last.planRound} of ${PLAN_ROUNDS})` };
     if (last.phase === 'planReview') return { status: 'plan_review', text: 'independent plan review' };
     return { status: 'building', text: `implementation round ${last.round} of ${spec.maxRounds}` };
   }

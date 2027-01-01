@@ -259,3 +259,54 @@ describe('check loop (0.19.1): restart safety', () => {
     assert.equal(h.loop.runs.length, 1, 'checks ran right after the restart');
   });
 });
+
+describe('check loop (0.20.0): approach, then detail', () => {
+  const APPROACH = '# Plan\n## Goal\nparser\n## Approach\nuse the tokenizer in src/tok.ts\n## Steps\n1. parser test\n2. parser\n';
+  test('complex (default): the plan role writes the approach, the detail role the checklist, then the independent review', async () => {
+    const h = harness();
+    reported(h);
+    await launchLoop(h);
+    assert.equal(h.store.workers[0]!.purpose, 'plan');
+    assert.match(h.orca.launched[0]!.prompt!, /work out the approach/);
+    h.loop.files.set(PLAN, APPROACH);
+    await finish(h);
+    const detail = h.store.workers.find((w) => w.purpose === 'detail');
+    assert.ok(detail, heads(h).join(' | '));
+    assert.match(h.orca.launched[1]!.prompt!, /turn the approach into a detailed checklist/);
+    assert.ok(heads(h).includes('Approach written'));
+    h.loop.files.set(PLAN, APPROACH + '## Checklist\n- [ ] parser test\n- [ ] parser\n');
+    await finish(h);
+    const rev = h.store.workers.find((w) => w.purpose === 'review');
+    assert.ok(rev, heads(h).join(' | '));
+    assert.equal(rev!.reviewsWorkerId, detail!.id, 'the plan review judges the checklist writer');
+    assert.notEqual(rev!.provider, detail!.provider);
+    assert.ok(heads(h).includes('Plan detailed'));
+    assert.equal(h.wakes.length, 0);
+  });
+  test('complex: false skips the approach; the detail role writes the whole plan', async () => {
+    const h = harness();
+    reported(h);
+    await launchLoop(h, { loop: { checks: 'pnpm test parser', complex: false } });
+    assert.equal(h.store.workers[0]!.purpose, 'detail');
+    assert.match(h.orca.launched[0]!.prompt!, /Planning only: write the implementation plan/);
+    h.loop.files.set(PLAN, RAW_PLAN);
+    await finish(h);
+    assert.ok(h.store.workers.find((w) => w.purpose === 'review'), heads(h).join(' | '));
+  });
+  test('an approach without a checklist already in the file goes straight to the detail role', async () => {
+    const h = harness();
+    reported(h);
+    h.loop.files.set(PLAN, APPROACH);
+    await launchLoop(h);
+    assert.equal(h.store.workers[0]!.purpose, 'detail');
+  });
+  test('the approach planner writes nothing: retried with the approach brief, then stops', async () => {
+    const h = harness();
+    reported(h);
+    await launchLoop(h);
+    await finish(h);
+    assert.match(h.orca.launched[1]!.prompt!, /work out the approach[\s\S]*was not written/);
+    await finish(h);
+    assert.ok(heads(h).includes('Check loop stopped: no usable plan'));
+  });
+});

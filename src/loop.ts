@@ -19,7 +19,9 @@ export interface LoopSpec {
   brief: string;
   /** plan: a planning worker writes the plan file; planReview: an independent reviewer (other model and provider) checks and
    *  fixes it; build: implementation rounds work through it. */
-  phase: 'plan' | 'planReview' | 'build';
+  phase: 'plan' | 'detail' | 'planReview' | 'build';
+  /** true (default): the plan role writes the approach, then the detail role writes the checklist. false: the detail role writes the whole plan. */
+  complex?: boolean;
   /** 1-based planning attempt of a plan-phase worker. */
   planRound: number;
   /** pending: worker running; checking: checks started at checkingAt; done: no further action. */
@@ -85,7 +87,8 @@ export function parseLoop(raw: unknown, brief: string, task: string): LoopSpec |
   if (typeof timeoutMinutes !== 'number') return timeoutMinutes;
   const plan = typeof r.plan === 'string' && r.plan.trim() ? r.plan.trim() : defaultPlanPath(task);
   if (plan.startsWith('/') || plan.split('/').includes('..')) return { error: 'loop.plan must be a path inside the worktree (relative, no "..").' };
-  return { checks, maxRounds, round: 1, timeoutMinutes, plan, brief, phase: 'build', planRound: 1, state: 'pending', checkingAt: null };
+  if (r.complex !== undefined && typeof r.complex !== 'boolean') return { error: 'loop.complex must be true or false.' };
+  return { checks, maxRounds, round: 1, timeoutMinutes, plan, brief, phase: 'build', planRound: 1, state: 'pending', checkingAt: null, complex: r.complex !== false };
 }
 
 export function readLoop(saved: string | null): LoopSpec | null {
@@ -133,6 +136,47 @@ export function planItems(text: string | null): { total: number; open: number } 
 }
 
 /** The brief of a planning worker: the spec (the original brief), how to write the plan, nothing else changed. */
+export const APPROACH_MARK = '## Approach';
+export const hasApproach = (text: string | null): boolean => !!text && text.split('\n').some((l) => l.trim().toLowerCase() === APPROACH_MARK.toLowerCase());
+
+/** The brief of the approach planner (complex planning): analysis and design, no checklist. */
+export function approachBrief(l: LoopSpec, previousProblem?: string): string {
+  return [
+    `# Planning only: work out the approach, change no code`,
+    `You are the lead planner for the implementation described under "Specification". Your job is the hard thinking: understand the code, decide the design, and find the risks. Another model turns your approach into a detailed checklist afterwards, and smaller models implement it one item per short session, so your decisions must be explicit.`,
+    '',
+    `1. Read the specification and study the code it touches (use \`code-graph\` if it is available, then read the files). Check what already exists; never plan work that is already done.`,
+    `2. Write \`${l.plan}\` in the worktree (create the folder; do not commit it) with these sections:`,
+    `   - "Goal" and "Out of scope".`,
+    `   - "${APPROACH_MARK}": what you found in the code (files, functions, types, with paths), the design decisions and why, the alternatives you rejected, and the risks (security, data, concurrency, compatibility, migrations) with how each is handled.`,
+    `   - "Steps": numbered steps in dependency order. For each: the files it touches, the names and types to add or change, and what its tests must prove, including failure and edge cases. Do not use checkboxes; the next model writes the checklist.`,
+    `   - The check command every step must keep green: \`${l.checks}\`.`,
+    `3. Do not change any other file. Do not commit, push or install anything.`,
+    previousProblem ? `\n## Your previous attempt\n${previousProblem}` : null,
+    '',
+    `## Specification`,
+    l.brief,
+  ].filter((x) => x !== null).join('\n');
+}
+
+/** The brief of the detail planner: turn the approach into the micro-task checklist. */
+export function detailBrief(l: LoopSpec, previousProblem?: string): string {
+  return [
+    `# Planning only: turn the approach into a detailed checklist, change no code`,
+    `Another model wrote the approach in \`${l.plan}\` (sections "Goal", "${APPROACH_MARK}" and "Steps") for the implementation described under "Specification". Smaller models will implement your checklist one item per short session, with a fresh context each time, so every item must be complete on its own.`,
+    '',
+    `1. Read the specification, the approach, and the code it names. Keep the approach's decisions; if one is clearly wrong, write a short note at the top and follow the specification.`,
+    `2. Add a "Checklist" section to the same file, in dependency order, with one \`- [ ]\` line per item. Each item is small (one function, one file or one test group; about 30 minutes of work) and says: the exact files it may touch, the exact names and types to add or change, the tests that prove it (file and test names, with the cases to cover, including failure and edge cases), and "done when" in one line. Every step of the approach must be covered.`,
+    `   - Put the tests before the code that makes them pass, or in the same item.`,
+    `   - Keep the existing sections; end with the check command every item must keep green: \`${l.checks}\`.`,
+    `3. Do not change any other file. Do not commit, push or install anything.`,
+    previousProblem ? `\n## Your previous attempt\n${previousProblem}` : null,
+    '',
+    `## Specification`,
+    l.brief,
+  ].filter((x) => x !== null).join('\n');
+}
+
 export function planBrief(l: LoopSpec, previousProblem?: string): string {
   return [
     `# Planning only: write the implementation plan, change no code`,

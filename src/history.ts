@@ -76,7 +76,7 @@ export interface LanesHistory {
   };
 }
 
-const ROLE_LABEL: Record<Role, string> = { implement: 'Development', review: 'Review', qa: 'QA', security: 'Security', plan: 'Plan' };
+const ROLE_LABEL: Record<Role, string> = { implement: 'Development', review: 'Review', qa: 'QA', security: 'Security', plan: 'Plan', detail: 'Plan detail' };
 
 /** Pure: the history of these worker rows for the range ending at now. */
 export function computeHistory(s: Settings, companyId: string, rows: WorkerRow[], range: HistoryRange, now: number): LanesHistory {

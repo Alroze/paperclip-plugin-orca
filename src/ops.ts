@@ -12,7 +12,7 @@ import type { OrcaService, RunCtx, ToolOut, IssueInfo } from './service.ts';
 import type { WorkerRow, WorktreeRow } from './store.ts';
 import { Board, MAX_WAKES, WAIT_MS, queueAhead, queuedText, waitingByRole } from './waitlist.ts';
 import { age } from './service.ts';
-import { LOOP_STALE_MS, PLAN_DIR, PLAN_ROUNDS, checksLine, loopSection, planReviewBrief, planReviewed, nextRoundBrief, parseLoop, planBrief, planItems, readLoop, realChecks, realFiles, tail, type ChecksResult, type LoopSpec } from './loop.ts';
+import { LOOP_STALE_MS, PLAN_DIR, PLAN_ROUNDS, checksLine, loopSection, planReviewBrief, planReviewed, nextRoundBrief, parseLoop, planBrief, approachBrief, detailBrief, hasApproach, planItems, readLoop, realChecks, realFiles, tail, type ChecksResult, type LoopSpec } from './loop.ts';
 
 const CLOSED = new Set(['done', 'cancelled']);
 const HOUR = 3_600_000;
@@ -205,7 +205,7 @@ export class Ops {
     const data = w.dataClass === 'sensitive' ? 'sensitive' : 'code';
     const verify = (w.watchId ? (await this.d.store.get(w.companyId, w.watchId))?.verify : null) ?? 'The check loop result: plan complete, checks green, then the independent review.';
     // Launches the next worker of the loop. The old worker's auto-review request moves to the new one.
-    const next = async (purpose: 'plan' | 'review' | 'implement', brief: string, spec: LoopSpec, reviews?: string, note?: string): Promise<string | null> => {
+    const next = async (purpose: 'plan' | 'detail' | 'review' | 'implement', brief: string, spec: LoopSpec, reviews?: string, note?: string): Promise<string | null> => {
       // Claim the hand-off first, so a crash after the launch cannot start the same step twice.
       await done('next', note);
       const out = await this.launch({ task: w.issueIdentifier, worktree: w.worktree, brief, verify, data, purpose, ...(reviews ? { reviews } : {}) }, run, { loop: { ...spec, state: 'pending', checkingAt: null }, autoReview: w.autoReview });
@@ -233,6 +233,36 @@ export class Ops {
       await stop('Check loop stopped: the reviewed plan has no open items', [`- \`${l.plan}\` ${planText === null ? 'is gone' : 'has no unchecked "- [ ]" items'} after the plan review.`]);
       return;
     }
+    const launchPlanReview = async (title: string) => {
+      // One model writes the plan, another (other model and provider: the review independence rules) checks and fixes it.
+      const spec: LoopSpec = { ...l, phase: 'planReview' };
+      await say([head(title), `- \`${l.plan}\`: ${items.open} open item${items.open === 1 ? '' : 's'}. Launching the independent plan review.`].join('\n'));
+      const e = await next('review', planReviewBrief(spec), spec, w.id);
+      await done(e ? 'launch_failed' : 'next', e ?? undefined);
+      if (e) { await say(`${head('Check loop could not launch the plan review')}\n- ${e}\nLaunch again with the same \`loop\` when a review lane is free; the plan is kept and gets reviewed then.`); await wake('launch-plan-review'); }
+    };
+    if (l.phase === 'detail') {
+      if (items.open > 0) { await launchPlanReview('Plan detailed'); return; }
+      const problem = planText === null ? `The plan file \`${l.plan}\` is gone.` : `The plan file \`${l.plan}\` has no unchecked "- [ ]" items.`;
+      if (l.planRound < PLAN_ROUNDS) {
+        const spec: LoopSpec = { ...l, planRound: l.planRound + 1 };
+        const e = await next('detail', hasApproach(planText) ? detailBrief(spec, problem) : planBrief(spec, problem), spec);
+        await done(e ? 'launch_failed' : 'next', e ?? undefined);
+        if (e) { await say(`${head('Check loop could not relaunch the detail planner')}\n- ${problem}\n- ${e}`); await wake('launch-detail'); }
+        return;
+      }
+      await stop('Check loop stopped: no usable checklist', [`- ${problem} (after ${PLAN_ROUNDS} attempts).`, `Write the checklist yourself (or narrow the brief) and launch again.`]);
+      return;
+    }
+    if (l.phase === 'plan' && items.open === 0 && hasApproach(planText)) {
+      // Complex planning done by the plan role; the detail role writes the checklist.
+      const spec: LoopSpec = { ...l, phase: 'detail', planRound: 1 };
+      await say([head('Approach written'), `- \`${l.plan}\`: approach ready. Launching the detail planner to write the checklist.`].join('\n'));
+      const e = await next('detail', detailBrief(spec), spec);
+      await done(e ? 'launch_failed' : 'next', e ?? undefined);
+      if (e) { await say(`${head('Check loop could not launch the detail planner')}\n- ${e}\nLaunch again with the same \`loop\`; the approach is kept.`); await wake('launch-detail'); }
+      return;
+    }
     if (l.phase === 'plan') {
       if (items.open > 0) {
         // One model writes the plan, another (other model and provider: the review independence rules) checks and fixes it.
@@ -243,10 +273,10 @@ export class Ops {
         if (e) { await say(`${head('Check loop could not launch the plan review')}\n- ${e}\nLaunch again with the same \`loop\` when a review lane is free; the plan is kept and gets reviewed then.`); await wake('launch-plan-review'); }
         return;
       }
-      const problem = planText === null ? `The plan file \`${l.plan}\` was not written.` : `The plan file \`${l.plan}\` has no unchecked "- [ ]" items.`;
+      const problem = planText === null ? `The plan file \`${l.plan}\` was not written.` : l.complex ? `The plan file \`${l.plan}\` has no "${'## Approach'}" section.` : `The plan file \`${l.plan}\` has no unchecked "- [ ]" items.`;
       if (l.planRound < PLAN_ROUNDS) {
         const spec: LoopSpec = { ...l, planRound: l.planRound + 1 };
-        const e = await next('plan', planBrief(spec, problem), spec);
+        const e = await next('plan', l.complex ? approachBrief(spec, problem) : planBrief(spec, problem), spec);
         await done(e ? 'launch_failed' : 'next', e ?? undefined);
         if (e) { await say(`${head('Check loop could not relaunch the planner')}\n- ${problem}\n- ${e}`); await wake('launch-plan'); }
         return;
@@ -348,7 +378,9 @@ export class Ops {
       const items = planItems(text);
       if (items.total > 0 && planReviewed(text)) { fullBrief = `${brief}\n\n${loopSection(loop)}`; }
       else if (items.total > 0) { loop = { ...loop, phase: 'planReview' }; purpose = 'review'; reviewsRef = t.issue.identifier; fullBrief = planReviewBrief(loop); }
-      else { loop = { ...loop, phase: 'plan' }; purpose = 'plan'; fullBrief = planBrief(loop); }
+      else if (hasApproach(text)) { loop = { ...loop, phase: 'detail' }; purpose = 'detail'; fullBrief = detailBrief(loop); }
+      else if (loop.complex !== false) { loop = { ...loop, phase: 'plan' }; purpose = 'plan'; fullBrief = approachBrief(loop); }
+      else { loop = { ...loop, phase: 'detail' }; purpose = 'detail'; fullBrief = planBrief(loop); }
     } else if (internal && loop?.phase === 'planReview') fullBrief = brief;
     if (loop) {
       try { await this.files.exclude(tree.path, PLAN_DIR); }
@@ -371,7 +403,7 @@ export class Ops {
     let reviewed: WorkerRow | null = null;
     let independence = '';
     let judged: Judged = { kind: 'none' };
-    const judging = purpose !== 'implement' && purpose !== 'plan';
+    const judging = purpose !== 'implement' && purpose !== 'plan' && purpose !== 'detail';
     const found = judging ? await this.implementers(s, run.companyId, role, reviewsRef, t.issue, tree.path) : null;
     if (found && 'error' in found) return fail(found.error);
     if (found) judged = found.unknownModel ? { kind: 'unknown' } : { kind: 'implementers', implementers: found.implementers };
@@ -477,10 +509,12 @@ export class Ops {
       `- Worker: \`${agent}\` model \`${model}\` (${providerOf(s, rule.provider)?.name ?? rule.provider}), purpose **${purpose}**${reviewed ? ` reviewing worker \`${reviewed.sessionId ?? reviewed.id}\` (${reviewed.model ?? '?'})` : ''}, ${data === 'sensitive' ? 'sensitive data lane' : 'code lane'}, terminal \`${launched.handle ?? '?'}\`${session ? `, session \`${session}\`` : ''}`,
       lane !== null ? `- Lane: ${auto ? 'auto-picked' : 'requested'} ${roleWord(role)} lane ${lane}, ${rule.model}` : auto ? `- Lane: auto-picked ${rule.model} (role lanes are not set; first model with room in settings order)` : null,
       `- Worktree: \`${tree.path}\``,
-      purpose !== 'implement' && purpose !== 'plan' ? `- Independence: ${independence}` : null,
+      purpose !== 'implement' && purpose !== 'plan' && purpose !== 'detail' ? `- Independence: ${independence}` : null,
       `- To verify: ${verify}`,
       loop ? (loop.phase === 'plan'
-        ? `- Check loop: **planning phase** (attempt ${loop.planRound} of ${PLAN_ROUNDS}); the planner writes \`${loop.plan}\`, another model reviews it, then the plugin launches implementation round 1. Checks: \`${excerptCmd(loop.checks)}\``
+        ? `- Check loop: **planning phase** (attempt ${loop.planRound} of ${PLAN_ROUNDS}); the planner writes ${loop.complex !== false ? 'the approach' : 'the plan'} in \`${loop.plan}\`${loop.complex !== false ? ', the detail planner writes the checklist' : ''}, another model reviews it, then the plugin launches implementation round 1. Checks: \`${excerptCmd(loop.checks)}\``
+        : loop.phase === 'detail'
+        ? `- Check loop: **plan detail** (attempt ${loop.planRound} of ${PLAN_ROUNDS}); the checklist in \`${loop.plan}\` is written, then another model reviews it. Checks: \`${excerptCmd(loop.checks)}\``
         : loop.phase === 'planReview'
         ? `- Check loop: **plan review** of \`${loop.plan}\` by a model and provider other than the planner's; then implementation round 1.`
         : `- Check loop: **implementation round ${loop.round} of ${loop.maxRounds}** from \`${loop.plan}\`; after it the plugin runs \`${excerptCmd(loop.checks)}\` and continues until it passes and the plan is done.`) : null,
@@ -774,7 +808,7 @@ export class Ops {
     let pctx: PickCtx | null = null;
     if (purpose) {
       let judged: Judged = { kind: 'none' };
-      if (taskRef && purpose !== 'implement' && purpose !== 'plan') {
+      if (taskRef && purpose !== 'implement' && purpose !== 'plan' && purpose !== 'detail') {
         const issue = await this.svc.issue(taskRef, run.companyId);
         if (!issue) return fail(`Task ${taskRef} was not found, or it is not visible to you.`);
         const found = await this.implementers(s, run.companyId, purpose as Role, reviews, issue, '');

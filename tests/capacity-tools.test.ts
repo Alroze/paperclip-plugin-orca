@@ -5,7 +5,7 @@ import { CapacityTools, RUNS_COOLDOWN_MS, applyOverlay, baseHash, type AgentInfo
 import { AGENT, COMPANY, ISSUE, OTHER_AGENT, RUN, harness } from './fakes.ts';
 
 const ORCA = 'opencode:omniroute/orca-free';
-const ALL = ['implement', 'review', 'qa', 'security', 'plan'] as const;
+const ALL = ['implement', 'review', 'qa', 'security', 'plan', 'detail'] as const;
 const orcaModel = { agent: 'opencode', model: 'omniroute/orca-free', provider: 'nvidia', maxConcurrent: 3, roles: [...ALL], sensitive: 'never' as const };
 const lanes = () => ({
   implement: [{ model: 'codex:codex-smart' }, { model: ORCA }, { model: ORCA }, { model: ORCA }],
@@ -13,6 +13,7 @@ const lanes = () => ({
   qa: [{ model: 'claude:claude-sonnet-5-6' }, { model: ORCA }],
   security: [{ model: 'claude:claude-sonnet-5-6' }],
   plan: [{ model: 'claude:claude-sonnet-5-6' }],
+  detail: [] as { model: string }[],
 });
 const over = (): Partial<Settings> => ({ models: [...DEFAULTS.models, orcaModel], lanes: lanes(), capacity: { ...CAPACITY_DEFAULTS, agentIds: [AGENT] } });
 const REASON = 'queue is long and orca lanes are idle';
@@ -202,7 +203,7 @@ describe('orca_capacity_status', () => {
     assert.equal(r.error, undefined);
     const d = r.data as any;
     assert.deepEqual(d.agents[0], { id: 'dev', name: 'Developer', status: 'idle', maxConcurrentRuns: 4, running: 1, queued: 2, oldestQueued: '3h00m' });
-    assert.deepEqual(d.roles.map((x: any) => x.role), ['implement', 'review', 'qa', 'security', 'plan']);
+    assert.deepEqual(d.roles.map((x: any) => x.role), ['implement', 'review', 'qa', 'security', 'plan', 'detail']);
     assert.deepEqual(d.roles[0].lanesPerModel, { 'codex:codex-smart': 1, [ORCA]: 3 });
     for (const x of d.roles) assert.ok('activeWorkers' in x && 'openWorkers' in x && 'waitlisted' in x && 'oldestWait' in x);
     assert.ok('codex' in d);

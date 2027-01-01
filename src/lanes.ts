@@ -10,7 +10,7 @@ import { limitsStatus, type LimitsStatus } from './limits.ts';
 
 export type RoleKey = Role | 'none';
 export const ROLE_LABELS: Record<RoleKey, string> = {
-  implement: 'Development', review: 'Review', qa: 'QA', security: 'Security', plan: 'Plan', none: 'Watched (no role)',
+  implement: 'Development', review: 'Review', qa: 'QA', security: 'Security', plan: 'Plan', detail: 'Plan detail', none: 'Watched (no role)',
 };
 
 export interface RoleCount {

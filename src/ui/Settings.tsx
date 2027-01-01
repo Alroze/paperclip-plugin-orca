@@ -7,7 +7,7 @@ import { loadSettings, saveSettings } from './api.ts';
 import { css } from './style.ts';
 
 
-const ROLE_LABEL: Record<Role, string> = { implement: 'Implement', review: 'Review', qa: 'QA', security: 'Security', plan: 'Plan' };
+const ROLE_LABEL: Record<Role, string> = { implement: 'Implement', review: 'Review', qa: 'QA', security: 'Security', plan: 'Plan', detail: 'Plan detail' };
 const CUSTOM = '__custom__';
 type Draft = Settings;
 
@@ -154,7 +154,7 @@ function DailyLimitsRow({ s, p, pi, set }: { s: Draft; p: Provider; pi: number; 
   );
 }
 
-const emptyLanes = (): RoleLanes => ({ implement: [], review: [], qa: [], security: [], plan: [] });
+const emptyLanes = (): RoleLanes => ({ implement: [], review: [], qa: [], security: [], plan: [], detail: [] });
 
 function RoleLanesCards({ s, set, say }: { s: Draft; set: (f: (d: Draft) => Draft) => void; say: (text: string) => void }) {
   const label = (k: string) => { const e = s.models.find((m) => entryKey(m) === k); return e ? `${e.model} (${providerOf(s, e.provider)?.name ?? e.provider})` : `${k} (not listed)`; };

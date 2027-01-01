@@ -26,7 +26,7 @@ function multi(over: Partial<Settings> = {}): Harness {
 }
 const withLimits = (limits: Record<string, Provider['dailyLimits']>): Provider[] =>
   DEFAULTS.providers.map((p) => (limits[p.id] ? { ...p, dailyLimits: limits[p.id] } : p));
-const lanes = (l: Partial<RoleLanes>): RoleLanes => ({ implement: [], review: [], qa: [], security: [], plan: [], ...l });
+const lanes = (l: Partial<RoleLanes>): RoleLanes => ({ implement: [], review: [], qa: [], security: [], plan: [], detail: [], ...l });
 const n = (key: string, k: number) => Array.from({ length: k }, () => ({ model: key }));
 
 let seq = 0;
@@ -67,7 +67,8 @@ describe('settings: daily limits and lanes', () => {
     // at-developer has no roles in the defaults, so its two proposed implement lanes are left out.
     assert.equal(LANE_PROPOSAL.implement.at(-1)![0], 'opencode:omniroute/at-developer');
     assert.deepEqual(p.review.map((l) => l.model), ['codex:codex-smart', 'codex:codex-smart', 'claude:claude-sonnet-5-6']);
-    for (const r of ['qa', 'security', 'plan'] as const) assert.deepEqual(p[r], [{ model: 'claude:claude-sonnet-5-6' }]);
+    for (const r of ['qa', 'security', 'detail'] as const) assert.deepEqual(p[r], [{ model: 'claude:claude-sonnet-5-6' }]);
+    assert.deepEqual(p.plan, [{ model: 'claude:claude-opus-5-6' }]);
     assert.deepEqual(validateSettings({ ...DEFAULTS, lanes: p }), []);
   });
 });

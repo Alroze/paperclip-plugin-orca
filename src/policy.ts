@@ -3,7 +3,7 @@ import { entriesFor, entryKey, matches, mkey, providerOf, rolesOf, type ModelEnt
 import type { Room } from './capacity.ts';
 
 export type LaunchCheck = { ok: true; entry: ModelEntry } | { ok: false; error: string };
-export const PURPOSES: Role[] = ['implement', 'review', 'qa', 'security', 'plan'];
+export const PURPOSES: Role[] = ['implement', 'review', 'qa', 'security', 'plan', 'detail'];
 
 /** The model must be listed, have the role, and (for sensitive data) never be marked `never`. Lane caps need live counts (ops). */
 export function checkLaunch(s: Settings, agent: string, model: string, data: string, purpose: string = 'implement'): LaunchCheck {

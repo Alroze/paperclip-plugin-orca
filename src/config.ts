@@ -1,6 +1,6 @@
 // Instance settings with defaults. Anything missing or invalid falls back to the default.
 // Providers (the vendor behind a model) are separate from the Orca agent kind (claude/codex/opencode, which decides how a worker is launched).
-export const ROLES = ['implement', 'review', 'qa', 'security', 'plan'] as const;
+export const ROLES = ['implement', 'review', 'qa', 'security', 'plan', 'detail'] as const;
 export type Role = (typeof ROLES)[number];
 export const AGENTS = ['claude', 'codex', 'opencode'] as const;
 
@@ -97,7 +97,7 @@ export interface CapacitySettings {
 }
 export const CAPACITY_DEFAULTS: CapacitySettings = {
   agentIds: ['32a7a900-95e8-40cf-8ec7-f6667f4cf095'],
-  laneCaps: { implement: 10, review: 6, qa: 4, security: 4, plan: 2 },
+  laneCaps: { implement: 10, review: 6, qa: 4, security: 4, plan: 2, detail: 2 },
   maxConcurrentCap: 12, developerRunsCap: 6, otherRunsCap: 3,
 };
 
@@ -105,7 +105,7 @@ export const mkey = (agent: string, model: string): string => `${agent}:${model}
 export const matches = (pattern: string, model: string): boolean =>
   pattern.endsWith('*') ? model.startsWith(pattern.slice(0, -1)) : pattern === model;
 
-export const ROLE_NAMES: Record<Role, string> = { implement: 'Development', review: 'Review', qa: 'QA', security: 'Security', plan: 'Plan' };
+export const ROLE_NAMES: Record<Role, string> = { implement: 'Development', review: 'Review', qa: 'QA', security: 'Security', plan: 'Plan', detail: 'Plan detail' };
 export const PROVIDER_NAMES: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', nvidia: 'NVIDIA', zhipu: 'Zhipu GLM', local: 'Local Qwen' };
 
 /** The vendor behind a model, from its name (and the agent kind as a last resort). */
@@ -132,14 +132,14 @@ export const DEFAULTS: Settings = {
   cliFailureAlertAfter: 5,
   providers: [
     { id: 'anthropic', name: 'Anthropic', roles: ['implement'] },
-    { id: 'openai', name: 'OpenAI', roles: ['implement', 'review', 'qa', 'security', 'plan'] },
+    { id: 'openai', name: 'OpenAI', roles: ['implement', 'review', 'qa', 'security', 'plan', 'detail'] },
     { id: 'nvidia', name: 'NVIDIA', roles: ['implement'] },
     { id: 'zhipu', name: 'Zhipu GLM', roles: ['implement'] },
     { id: 'local', name: 'Local Qwen', roles: ['implement', 'qa', 'security'] },
   ],
   // Order matters: it is the preference order for QA and security workers.
   models: [
-    { agent: 'claude', model: 'claude-sonnet-5-6', provider: 'anthropic', roles: ['review', 'qa', 'security', 'plan'], sensitive: 'allowed' },
+    { agent: 'claude', model: 'claude-sonnet-5-6', provider: 'anthropic', roles: ['review', 'qa', 'security', 'plan', 'detail'], sensitive: 'allowed' },
     { agent: 'codex', model: 'codex-smart', provider: 'openai', sensitive: 'allowed' },
     { agent: 'opencode', model: 'omniroute/strata-qwen4', provider: 'local', maxConcurrent: 1, sensitive: 'allowed' },
     { agent: 'claude', model: 'claude-haiku-5-5', provider: 'anthropic', sensitive: 'allowed' },
@@ -345,7 +345,8 @@ export const LANE_PROPOSAL: Record<Role, [string, number][]> = {
   review: [['codex:codex-smart', 2], ['claude:claude-sonnet-5-6', 1]],
   qa: [['claude:claude-sonnet-5-6', 1]],
   security: [['claude:claude-sonnet-5-6', 1]],
-  plan: [['claude:claude-sonnet-5-6', 1]],
+  plan: [['claude:claude-opus-5-6', 1]],
+  detail: [['claude:claude-sonnet-5-6', 1]],
 };
 /** LANE_PROPOSAL, keeping only models that are listed and have the role in these settings. */
 export function proposeLanes(s: Settings): RoleLanes {
