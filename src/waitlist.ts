@@ -13,9 +13,9 @@ import type { WaiterRow, WorkerRow } from './store.ts';
 /** A waiter is dropped this long after its first refusal. */
 export const WAIT_MS = 6 * 3_600_000;
 /** A woken waiter holds the lane it would take this long; with no launch by then it may be woken again. */
-export const RESERVE_MS = 10 * 60_000;
+export const RESERVE_MS = 20 * 60_000;
 /** Wakes per waiter; after the last one's hold ends without a launch the waiter is closed as gave_up. */
-export const MAX_WAKES = 3;
+export const MAX_WAKES = 5;
 const CLOSED = new Set(['done', 'cancelled']);
 const err = (e: unknown) => String(e instanceof Error ? e.message : e).slice(0, 200);
 
@@ -26,6 +26,12 @@ export const queuedText = (role: Role): string =>
 export const wakeReason = (role: Role): string =>
   `An Orca ${roleWord(role)} lane is free now: launch again with orca_worker_launch, leaving out agent and model.`;
 export const wakeKey = (waiterId: string, attempt: number): string => `orca-lane-free:${waiterId}:${attempt}`;
+
+const RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+/** Queue rank of a Paperclip priority: critical first; unknown counts as medium. */
+export const rank = (priority: string | null | undefined): number => RANK[priority ?? ''] ?? 2;
+/** Waiters at most this many are read per pass to learn their priority. */
+export const MAX_RANKED = 20;
 
 export const isRole = (r: string): r is Role => (ROLES as readonly string[]).includes(r);
 /** Whether a woken waiter still holds its lane. */
@@ -65,6 +71,10 @@ export class Board {
     const p = autoPick(c);
     return p.ok ? p : null;
   }
+  /** Open workers with the holds applied. */
+  openWithHolds(): WorkerRow[] { return [...this.open, ...this.holds]; }
+  /** Today's launches with the holds applied. */
+  todayWithHolds(): WorkerRow[] { return [...this.today, ...this.holds]; }
   /** Holds the lane (or model room) this waiter would take. */
   hold(w: WaiterRow, p: NonNullable<ReturnType<Board['pick']>>): void {
     this.holds.push(blankWorker({ id: `hold:${w.id}`, companyId: w.companyId, issueId: w.issueId, issueIdentifier: w.issueIdentifier, agentId: w.agentId, source: 'launched',
@@ -87,7 +97,7 @@ export async function wakeWaiters(svc: OrcaService, agents: OrcaAgent[]): Promis
   for (const [companyId, list] of byCompany) {
     try {
       // Drop the ones that no longer wait: expired, task closed or gone.
-      const live: { w: WaiterRow; acting?: { actingAgentId?: string } }[] = [];
+      const live: { w: WaiterRow; acting?: { actingAgentId?: string }; rank: number }[] = [];
       for (const w of list) {
         if (now >= w.expiresAt) { await close(w, 'expired'); continue; }
         if (!isRole(w.purpose)) { await close(w, 'bad_purpose'); continue; }
@@ -95,10 +105,12 @@ export async function wakeWaiters(svc: OrcaService, agents: OrcaAgent[]): Promis
           const t = await svc.rowIssue(w);
           if (!t) { await close(w, 'issue_not_visible'); continue; }
           if (CLOSED.has(t.issue.status)) { await close(w, 'issue_closed'); continue; }
-          live.push({ w, acting: t.acting });
+          live.push({ w, acting: t.acting, rank: rank(t.issue.priority) });
         } catch (e) { d.log.warn('lane waiter check failed; retried next tick', { task: w.issueIdentifier, error: err(e) }); }
       }
       if (!live.length) continue;
+      // Critical tasks first, then the oldest (0.18.0).
+      live.sort((a, b) => a.rank - b.rank || a.w.createdAt - b.w.createdAt);
       const s = await d.settings(companyId);
       const board = new Board(s, await d.store.listWorkers(companyId, { open: true }), await d.store.listWorkers(companyId, { launchedSince: utcDayStart(now) }), agents, now);
       // Woken waiters keep their lane first, so the same free lane is not offered to the next one.
@@ -128,4 +140,35 @@ export async function wakeWaiters(svc: OrcaService, agents: OrcaAgent[]): Promis
     } catch (e) { d.log.warn('lane waitlist pass failed; retried next tick', { companyId, error: err(e) }); }
   }
   return out;
+}
+
+/**
+ * The lanes a direct launch must leave free (0.18.0): those held by woken waiters of other tasks, then those other waiters of
+ * the same role would take that rank ahead of this task (higher priority, or the same priority and queued earlier). Without
+ * this a launch between two poll ticks took a freed lane ahead of older or critical waiters, and a woken waiter found its lane gone.
+ */
+export async function queueAhead(svc: OrcaService, companyId: string, issue: { id: string; priority?: string | null }, role: Role, board: Board): Promise<void> {
+  const now = board.now;
+  const mine = rank(issue.priority);
+  const all = (await svc.d.store.listWaiters(companyId, { open: true })).filter((w) => w.purpose === role && now < w.expiresAt);
+  const own = all.find((w) => w.issueId === issue.id);
+  const others = all.filter((w) => w.issueId !== issue.id).slice(0, MAX_RANKED);
+  const ranked: { w: WaiterRow; rank: number }[] = [];
+  for (const w of others) {
+    let r = 2;
+    try {
+      const t = await svc.rowIssue(w);
+      if (!t || CLOSED.has(t.issue.status)) continue;
+      r = rank(t.issue.priority);
+    } catch { /* unknown priority counts as medium */ }
+    ranked.push({ w, rank: r });
+  }
+  const myAt = own?.createdAt ?? now;
+  const held = ranked.filter((x) => holding(x.w, now));
+  const ahead = ranked.filter((x) => !holding(x.w, now) && x.w.wakeCount < MAX_WAKES && (x.rank < mine || (x.rank === mine && x.w.createdAt < myAt)))
+    .sort((a, b) => a.rank - b.rank || a.w.createdAt - b.w.createdAt);
+  for (const { w } of [...held, ...ahead]) {
+    const p = board.pick(w);
+    if (p) board.hold(w, p);
+  }
 }

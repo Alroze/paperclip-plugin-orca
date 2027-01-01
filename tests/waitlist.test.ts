@@ -259,13 +259,12 @@ describe('waking', () => {
     h.issues.get(I3)!.status = 'done';                 // only ALR-200 waits
     finish(h, '/wt/b');
     await tick(h);
-    await tick(h, RESERVE_MS + MIN);
-    await tick(h, RESERVE_MS + MIN);
-    assert.deepEqual(laneWakes(h).map((w) => w.key), [1, 2, 3].map((n) => `orca-lane-free:${a.id}:${n}`));
+    for (let n = 1; n < MAX_WAKES; n++) await tick(h, RESERVE_MS + MIN);
+    assert.deepEqual(laneWakes(h).map((w) => w.key), Array.from({ length: MAX_WAKES }, (_, i) => `orca-lane-free:${a.id}:${i + 1}`));
     await tick(h, RESERVE_MS - MIN);
-    assert.equal(h.store.waiters.find((x) => x.id === a.id)!.closedAt, null, 'still holding after the third wake');
+    assert.equal(h.store.waiters.find((x) => x.id === a.id)!.closedAt, null, 'still holding after the last wake');
     await tick(h, 2 * MIN);
-    assert.equal(laneWakes(h).length, 3);
+    assert.equal(laneWakes(h).length, MAX_WAKES);
     assert.equal(h.store.waiters.find((x) => x.id === a.id)!.closeReason, 'gave_up');
     assert.equal(h.store.waiters.find((x) => x.id === b.id)!.closeReason, 'issue_closed');
   });
@@ -273,7 +272,9 @@ describe('waking', () => {
     const { h, a } = await queued();
     h.issues.get(I3)!.status = 'done';
     finish(h, '/wt/b');
-    await tick(h); await tick(h, RESERVE_MS + MIN); await tick(h, RESERVE_MS + MIN);
+    await tick(h);
+    for (let n = 1; n < MAX_WAKES; n++) await tick(h, RESERVE_MS + MIN);
+    h.clock.t += RESERVE_MS + MIN;                       // the last hold ends before the next tick
     ok(await auto(h, { worktree: '/wt/e' }));          // someone else takes the free lane first
     busyAll(h);
     assert.match((await auto(h, { task: 'ALR-200', worktree: '/wt/c' })).error!, QUEUED);
@@ -282,6 +283,28 @@ describe('waking', () => {
     assert.equal(fresh.length, 1);
     assert.notEqual(fresh[0]!.id, a.id);
     assert.equal(fresh[0]!.wakeCount, 0);
+  });
+  test('a direct launch cannot take the lane a woken waiter holds (0.18.0)', async () => {
+    const { h, a } = await queued();
+    h.issues.get(I3)!.status = 'done';
+    finish(h, '/wt/b');
+    await tick(h);
+    assert.equal(laneWakes(h).length, 1);
+    assert.match((await auto(h, { worktree: '/wt/e' })).error!, QUEUED, 'ALR-123 queues behind the woken ALR-200');
+    ok(await auto(h, { task: 'ALR-200', worktree: '/wt/c' }));
+    assert.equal(h.store.waiters.find((x) => x.id === a.id)!.closeReason, 'launched');
+  });
+  test('critical tasks go first: woken before older waiters, and direct launches leave their lane (0.18.0)', async () => {
+    const { h, a, b } = await queued();
+    h.issues.get(I3)!.priority = 'critical';            // ALR-201 queued after ALR-200 but is critical
+    finish(h, '/wt/b');
+    await tick(h);
+    assert.deepEqual(laneWakes(h).map((w) => w.key), [`orca-lane-free:${b.id}:1`]);
+    const h2 = (await queued()).h;
+    h2.issues.get(I3)!.priority = 'critical';
+    finish(h2, '/wt/b');
+    assert.match((await auto(h2, { worktree: '/wt/e' })).error!, QUEUED, 'a medium launch between ticks leaves the lane to the critical waiter');
+    void a;
   });
   test('a lane that frees but may not take the work wakes nobody (independence)', async () => {
     const h = multi({ lanes: lanes({ implement: [{ model: C }], review: [{ model: C }, { model: S }] }) });

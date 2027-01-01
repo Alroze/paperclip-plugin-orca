@@ -12,7 +12,7 @@ import { RELAUNCH_TEXT, failureHead, type Failure } from './result.ts';
 import { pollHandoffs } from './handoff.ts';
 import { CapacityTools, type AgentsPort } from './capacity-tools.ts';
 
-export interface IssueInfo { id: string; identifier: string; status: string; assigneeAgentId: string | null; parentId?: string | null; title?: string | null; projectId?: string | null; /** Epoch ms the task was marked done, when known. */ completedAt?: number | null; /** Epoch ms of the last change, when known (cancelled tasks have no completedAt). */ updatedAt?: number | null }
+export interface IssueInfo { id: string; identifier: string; status: string; assigneeAgentId: string | null; parentId?: string | null; title?: string | null; projectId?: string | null; /** Epoch ms the task was marked done, when known. */ completedAt?: number | null; /** Epoch ms of the last change, when known (cancelled tasks have no completedAt). */ updatedAt?: number | null; /** Paperclip priority (critical, high, medium, low), when known. */ priority?: string | null }
 /**
  * The agent a background call acts for (the one that registered the watch or worker). Paperclip then lets the call
  * reach the tasks that agent can see, private ones included. Inside an agent's tool call the host always uses the

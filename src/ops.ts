@@ -10,7 +10,7 @@ import { RELAUNCH_TEXT, classify, failureHead, isChrome, isFailedReason, type Fa
 import { worktreePath, type OrcaAgent } from './orca.ts';
 import type { OrcaService, RunCtx, ToolOut, IssueInfo } from './service.ts';
 import type { WorkerRow, WorktreeRow } from './store.ts';
-import { MAX_WAKES, WAIT_MS, queuedText, waitingByRole } from './waitlist.ts';
+import { Board, MAX_WAKES, WAIT_MS, queueAhead, queuedText, waitingByRole } from './waitlist.ts';
 import { age } from './service.ts';
 
 const CLOSED = new Set(['done', 'cancelled']);
@@ -172,9 +172,12 @@ export class Ops {
 
     // Room: lanes (role lanes or maxConcurrent) and today's launches per provider and role. Launches are serialised, so this holds until the insert.
     const role = purpose as Role;
-    const open = await this.d.store.listWorkers(run.companyId, { open: true });
     const now = this.d.now();
-    const today = await this.d.store.listWorkers(run.companyId, { launchedSince: utcDayStart(now) });
+    const board = new Board(s, await this.d.store.listWorkers(run.companyId, { open: true }), await this.d.store.listWorkers(run.companyId, { launchedSince: utcDayStart(now) }), agents, now);
+    try { await queueAhead(this.svc, run.companyId, t.issue, role, board); }
+    catch (e) { this.d.log.warn('lane queue check failed; launching without it', { task: t.issue.identifier, error: err(e) }); }
+    const open = board.openWithHolds();
+    const today = board.todayWithHolds();
     const counts = launchesToday(s, today, now);
     const occ = occupancy(s, open, agents, now);
     const room = makeRoom(s, role, open, agents, now, counts, occ);
@@ -270,7 +273,7 @@ export class Ops {
     await this.d.store.updateWorker(w.id, { terminalHandle: launched.handle, watchId: reg.id });
     try {
       if (await this.d.store.closeWaitersFor(run.companyId, t.issue.id, purpose, 'launched', now)) this.d.log.info('lane waiter closed', { task: t.issue.identifier, purpose, reason: 'launched' });
-    } catch (e) { this.d.log.warn('closing the lane waiter failed; it can still be woken (at most 3 times) until it gives up or expires', { task: t.issue.identifier, error: err(e) }); }
+    } catch (e) { this.d.log.warn('closing the lane waiter failed; it can still be woken (at most MAX_WAKES times) until it gives up or expires', { task: t.issue.identifier, error: err(e) }); }
     await this.d.store.upsertWorktree({ id: this.d.uuid(), companyId: run.companyId, issueId: t.issue.id, issueIdentifier: t.issue.identifier, agentId: run.agentId, repo: repoName, name: tree.displayName ?? null, path: tree.path,
       createdByPlugin: false, createdAt: now, nextCheckAt: null, removingAt: null, removedAt: null, removeReason: null });
 

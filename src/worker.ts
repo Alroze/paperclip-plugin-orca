@@ -54,7 +54,7 @@ export function depsFor(raw: PluginContext): Deps {
         const i = await withActingAgent(o, (acting) => issues.get(id, companyId, acting));
         return i ? { id: i.id, identifier: i.identifier ?? id, status: i.status, assigneeAgentId: i.assigneeAgentId ?? null, parentId: i.parentId ?? null, title: i.title ?? null, projectId: i.projectId ?? null,
           completedAt: i.completedAt ? new Date(i.completedAt).getTime() : null,
-          updatedAt: i.updatedAt ? new Date(i.updatedAt).getTime() : null } : null;
+          updatedAt: i.updatedAt ? new Date(i.updatedAt).getTime() : null, priority: (i as { priority?: string | null }).priority ?? null } : null;
       },
       comment: async (issueId, body, companyId, o) => {
         await withActingAgent(o, (acting) => issues.createComment(issueId, body, companyId, acting));
