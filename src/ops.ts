@@ -46,7 +46,9 @@ export class Ops {
   private cleaning = false;
   /** Running check-loop jobs by worker id (0.19.0). */
   private loopJobs = new Map<string, Promise<void>>();
-  constructor(svc: OrcaService) { this.svc = svc; }
+  /** When this process started: a check step marked running before then has no job any more (restart) and is resumed at once. */
+  private readonly startedAt: number;
+  constructor(svc: OrcaService) { this.svc = svc; this.startedAt = svc.d.now(); }
   private get d() { return this.svc.d; }
   private get files() { return this.d.files ?? realFiles; }
   /** Resolves when every running check-loop job has ended (tests). */
@@ -166,7 +168,7 @@ export class Ops {
     for (const w of await this.d.store.listWorkers(undefined)) {
       if (!w.loop || this.loopJobs.has(w.id)) continue;
       const l = readLoop(w.loop);
-      if (l?.state === 'checking' && (l.checkingAt ?? 0) < now - LOOP_STALE_MS) {
+      if (l?.state === 'checking' && ((l.checkingAt ?? 0) < this.startedAt || (l.checkingAt ?? 0) < now - LOOP_STALE_MS)) {
         await this.d.store.updateWorker(w.id, { loop: JSON.stringify({ ...l, checkingAt: now }) });
         this.d.log.info('check loop step resumed', { task: w.issueIdentifier, workerId: w.id });
         this.startLoopJob(w.id);
@@ -185,6 +187,8 @@ export class Ops {
     const w = (await this.d.store.listWorkers(undefined)).find((x) => x.id === workerId);
     const l = w ? readLoop(w.loop) : null;
     if (!w || !l || l.state !== 'checking' || !w.worktree) return;
+    const newer = (await this.d.store.listWorkers(w.companyId, { issueId: w.issueId })).some((x) => x.id !== w.id && x.launchedAt > w.launchedAt && x.worktree === w.worktree && readLoop(x.loop)?.plan === l.plan);
+    if (newer) { await this.d.store.updateWorker(w.id, { loop: JSON.stringify({ ...l, state: 'done', outcome: 'next' }) }); return; }
     const target = await this.svc.rowIssue(w);
     const done = async (outcome: string, note?: string) => this.d.store.updateWorker(w.id, { loop: JSON.stringify({ ...l, state: 'done', outcome, ...(note ? { note } : {}) }) });
     if (!target || CLOSED.has(target.issue.status)) { await done('task_closed'); return; }
@@ -201,7 +205,9 @@ export class Ops {
     const data = w.dataClass === 'sensitive' ? 'sensitive' : 'code';
     const verify = (w.watchId ? (await this.d.store.get(w.companyId, w.watchId))?.verify : null) ?? 'The check loop result: plan complete, checks green, then the independent review.';
     // Launches the next worker of the loop. The old worker's auto-review request moves to the new one.
-    const next = async (purpose: 'plan' | 'review' | 'implement', brief: string, spec: LoopSpec, reviews?: string): Promise<string | null> => {
+    const next = async (purpose: 'plan' | 'review' | 'implement', brief: string, spec: LoopSpec, reviews?: string, note?: string): Promise<string | null> => {
+      // Claim the hand-off first, so a crash after the launch cannot start the same step twice.
+      await done('next', note);
       const out = await this.launch({ task: w.issueIdentifier, worktree: w.worktree, brief, verify, data, purpose, ...(reviews ? { reviews } : {}) }, run, { loop: { ...spec, state: 'pending', checkingAt: null }, autoReview: w.autoReview });
       if (out.error) return out.error;
       await this.d.store.updateWorker(w.id, { autoReview: null });
@@ -274,7 +280,7 @@ export class Ops {
         ? `${l.brief}\n\n## Where the previous round stopped\nThe checks pass, but ${items.open} plan item(s) are still unchecked. Continue with the next unchecked item.\n\n${loopSection(spec)}`
         : nextRoundBrief(l, r);
       await say([head(`Check loop: round ${l.round} not done`), `- ${why}. Launching round ${spec.round} of ${l.maxRounds} with the output.`, !r.ok ? ['```', tail(r.output, 1500), '```'].join('\n') : null].filter(Boolean).join('\n'));
-      const e = await next('implement', brief, spec);
+      const e = await next('implement', brief, spec, undefined, why);
       await done(e ? 'launch_failed' : 'next', e ?? why);
       if (e) { await say(`${head(`Check loop could not launch round ${spec.round}`)}\n- ${e}\nLaunch it yourself with the same \`loop\`; the plan and commits are kept.`); await wake(`launch-${spec.round}`); }
       return;

@@ -213,3 +213,36 @@ describe('check loop (0.19.1): page view', () => {
     assert.match(l.steps[2]!.note!, /checks failed \(exit 1\) in round 1/);
   });
 });
+
+describe('check loop (0.19.1): restart safety', () => {
+  test('a step left "checking" after the loop already moved on is closed, not run again', async () => {
+    const h = harness();
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    reported(h);
+    await launchLoop(h);
+    h.loop.results = [RED];
+    await finish(h); // round 1 red: round 2 launched
+    const first = h.store.workers[0]!;
+    first.loop = JSON.stringify({ ...JSON.parse(first.loop!), state: 'checking', checkingAt: h.clock.t - 50 * 60_000 });
+    const before = h.orca.launched.length;
+    await h.svc.poll();
+    await h.svc.ops.loopsIdle();
+    assert.equal(h.orca.launched.length, before, 'no duplicate launch');
+    assert.equal(JSON.parse(h.store.workers[0]!.loop!).state, 'done');
+  });
+  test('a step running when the plugin restarted resumes at once, without waiting for the stale time', async () => {
+    const h = harness();
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    reported(h);
+    await launchLoop(h);
+    const w = h.store.workers[0]!;
+    w.loop = JSON.stringify({ ...JSON.parse(w.loop!), state: 'checking', checkingAt: h.clock.t - 60_000 });
+    const { OrcaService } = await import('../src/service.ts');
+    const fresh = new OrcaService(h.svc.d);
+    h.clock.t += 1000;
+    h.loop.results = [RED];
+    await fresh.poll();
+    await fresh.ops.loopsIdle();
+    assert.equal(h.loop.runs.length, 1, 'checks ran right after the restart');
+  });
+});

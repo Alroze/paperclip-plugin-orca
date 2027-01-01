@@ -5,6 +5,7 @@
 - **The Orca bridge page has tabs:** Lanes now, Check loops, Usage and cost, History and Capacity changes. The page remembers the last tab, and the tabs work with the arrow keys.
 - **New "Check loops" tab.** Each loop of the last 48 hours shows its task, status (planning, plan review, building, running checks, green to code review, stopped), the current round, plan progress (items done of total) and a start time. Expand a loop to see each step with its model, start, duration and result, including each round's check result. Running loops come first, and the tab refreshes every 30 seconds.
 - Each loop step now records how it ended and a one-line note (the check result, or why it stopped). No migration.
+- Restart safety: a step is marked done before the next worker is launched, so a crash in between cannot start it twice. A step left "checking" after its loop already moved on is closed, not run again. A check interrupted by a plugin restart resumes on the next tick instead of after 45 minutes.
 
 ## 0.19.0 (2027-01-01)
 
