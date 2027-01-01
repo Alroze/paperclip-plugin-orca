@@ -291,6 +291,13 @@ export class Ops {
     catch (e) { r = { ok: false, code: null, output: err(e), timedOut: false }; }
     const line = checksLine(l, r);
     // Green twice with the same unchecked items: the work is done but the boxes were not ticked. Review decides, no more rounds.
+    let tree: string | null = null;
+    try { tree = (await this.d.git(await this.d.settings(w.companyId)).fingerprint?.(w.worktree)) ?? null; } catch { tree = null; }
+    // Same open items and an unchanged worktree after a green round: the worker did nothing, so review has nothing to judge.
+    if (r.ok && items.open > 0 && l.lastOpen === items.open && tree !== null && l.lastTree === tree) {
+      await stop('Check loop stopped: no progress', [`- ${line}, but the worktree is unchanged since round ${l.round - 1} and ${items.open} plan item${items.open === 1 ? ' is' : 's are'} still open in \`${l.plan}\`. The worker made no change, so nothing was sent to review.`, `Read the worker's final message (it may have stopped on a question or an outdated instruction), fix the brief or the plan, then launch again.`]);
+      return;
+    }
     const stuckTicks = r.ok && items.open > 0 && l.lastOpen === items.open;
     if (r.ok && (items.open === 0 || stuckTicks)) {
       await done('green', stuckTicks ? `${line}; ${items.open} plan item(s) still unticked after a green round, sent to review` : line);
@@ -309,7 +316,7 @@ export class Ops {
     }
     const why = !r.ok ? line : `checks pass but ${items.open} plan item${items.open === 1 ? ' is' : 's are'} still open in round ${l.round} of ${l.maxRounds}`;
     if (l.round < l.maxRounds) {
-      const spec: LoopSpec = { ...l, round: l.round + 1, lastOpen: r.ok ? items.open : undefined };
+      const spec: LoopSpec = { ...l, round: l.round + 1, lastOpen: r.ok ? items.open : undefined, lastTree: r.ok && tree ? tree : undefined };
       const brief = r.ok
         ? `${l.brief}\n\n## Where the previous round stopped\nThe checks pass, but ${items.open} plan item(s) are still unchecked. Continue with the next unchecked item. If an unchecked item is already done, tick it (\`- [x]\`) in the plan file and say what proves it; ticking is how the loop knows you finished.\n\n${loopSection(spec)}`
         : nextRoundBrief(l, r);

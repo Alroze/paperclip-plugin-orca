@@ -134,7 +134,7 @@ export interface Harness {
   fail: { comment: boolean; wake: boolean; get: boolean; launch: boolean; close: boolean; rm: boolean; create: boolean; wakeMessage?: string }; cliCalls: { n: number };
   orca: { worktrees: OrcaWorktree[]; terminals: TerminalRow[]; launched: Record<string, string>[]; closed: string[]; removed: string[]; sent: Record<string, unknown>[]; created: Record<string, string>[]; readText: string | Error;
     /** Rendered terminal screens by handle (missing = empty screen). */ screens: Record<string, string[] | Error> };
-  git: { dirty: Set<string>; merged: Map<string, boolean>; error: Set<string>; gone: Set<string> }; logs: { level: string; m: string }[]; settings: Settings;
+  git: { dirty: Set<string>; merged: Map<string, boolean>; error: Set<string>; gone: Set<string>; tree?: string }; logs: { level: string; m: string }[]; settings: Settings;
   /** Check loop fakes: results handed out in order (last one repeats), the commands run, plan files by absolute path. */
   loop: { results: ChecksResult[]; runs: { cmd: string; cwd: string }[]; files: Map<string, string>; excluded: string[] };
 }
@@ -213,6 +213,7 @@ export function harness(over: Partial<Settings> = {}): Harness {
         pathExists: async (dir) => !git.gone.has(dir),
         isClean: async (dir) => { if (git.error.has(dir)) throw new Error('git broke'); return !git.dirty.has(dir); },
         mergedIntoMain: async (dir) => ({ merged: git.merged.get(dir) ?? false, into: 'main', reason: 'branch alr744 is not contained in main' }),
+        ...(git.tree !== undefined ? { fingerprint: async () => git.tree! } : {}),
       };
       return g;
     },

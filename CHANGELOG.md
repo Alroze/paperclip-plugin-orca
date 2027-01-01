@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.3
+
+- **A loop round that changes nothing stops instead of going to review.** The rule "green twice with the same unticked items goes to review" (0.19.3) now compares the worktree (HEAD plus uncommitted changes, plan folder excluded) with the previous round. If nothing changed, the loop stops with "Check loop stopped: no progress" and wakes the assignee. On 1 Jan an ALR-1558 fix loop went green twice without a single change, and its review only found that out after about an hour.
+
 ## 0.20.2
 
 - **A finished plan no longer stalls a new loop.** When a loop starts on a worktree whose plan file is fully ticked (an earlier round's finished checklist), the file is moved aside to `<task>.done-<time>.md` and the new loop plans from scratch. On 1 Jan the ALR-1558 fix worker found the old restore-only checklist, asked which plan to follow, and waited about 1 h 40 min.

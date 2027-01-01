@@ -332,3 +332,32 @@ describe('check loop (0.20.2): finished plan from an earlier loop', () => {
     assert.equal(h.store.workers[0]!.purpose, 'implement');
   });
 });
+
+describe('check loop (0.20.3): no progress', () => {
+  test('green with the same open items and an unchanged worktree stops instead of going to review', async () => {
+    const h = harness();
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    h.git.tree = 'abc:1';
+    reported(h);
+    await launchLoop(h);
+    h.loop.results = [GREEN];
+    await finish(h);
+    assert.ok(heads(h).includes('Check loop: round 1 not done'), heads(h).join(' | '));
+    await finish(h);
+    assert.ok(heads(h).includes('Check loop stopped: no progress'), heads(h).join(' | '));
+    assert.equal(h.store.workers.filter((w) => w.purpose === 'review').length, 0, 'nothing sent to review');
+    assert.equal(h.wakes.length, 1, 'the assignee is woken');
+  });
+  test('a changed worktree with unticked items still goes to review (boxes not ticked)', async () => {
+    const h = harness();
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    h.git.tree = 'abc:1';
+    reported(h);
+    await launchLoop(h);
+    h.loop.results = [GREEN];
+    await finish(h);
+    h.git.tree = 'def:2';
+    await finish(h);
+    assert.ok(heads(h).includes('Check loop finished'), heads(h).join(' | '));
+  });
+});
