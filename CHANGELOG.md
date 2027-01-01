@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.4
+
+- Every round's brief now says plainly that the git-ignored plan file must still be edited, and that each finished item must be ticked, including items an earlier round already did. Workers on ALR-1051 and ALR-1558 did the work but left the boxes empty.
+
 ## 0.19.3
 
 - **Check loop: no wasted rounds over unticked boxes.** When the checks pass twice in a row with the same plan items still unticked, the loop sends the work to review (which judges those items) instead of launching more rounds. The next-round brief also says to tick an item that is already done. This happened on ALR-1558, which used three extra rounds.

@@ -98,6 +98,7 @@ export function loopSection(l: LoopSpec): string {
   return [
     `## Checks (round ${l.round} of ${l.maxRounds})`,
     `Work from the plan in \`${l.plan}\` (it is not committed; keep it that way): take the unchecked items in order, one at a time. For each item write or update its tests first, make them pass, commit, then tick the item. Add a one-line note under an item if something was left out. Do not work outside the plan; if the plan is wrong, write a note at the top of it and stop.`,
+    `Ticking matters: the plan file is git-ignored on purpose, but edit it anyway. Change \`- [ ]\` to \`- [x]\` for every item you finished, including items an earlier round already did. The loop counts only ticked items, so unticked work gets sent back.`,
     `Before you finish, run this in the worktree and fix what fails until it passes:`,
     '```', l.checks, '```',
     `Commit your work locally (do not push). When you finish, the plugin runs the same command; if it fails, a fresh session continues from your commits with the failing output.`,
