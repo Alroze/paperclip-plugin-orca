@@ -310,3 +310,25 @@ describe('check loop (0.20.0): approach, then detail', () => {
     assert.ok(heads(h).includes('Check loop stopped: no usable plan'));
   });
 });
+
+describe('check loop (0.20.2): finished plan from an earlier loop', () => {
+  test('a fully ticked plan is set aside and the new loop starts with planning', async () => {
+    const h = harness();
+    reported(h);
+    h.loop.files.set(PLAN, DONE_PLAN);
+    assert.equal((await launchLoop(h)).error, undefined);
+    assert.equal(h.store.workers[0]!.purpose, 'plan', 'fresh planning, not a build against the old checklist');
+    assert.equal(h.loop.files.has(PLAN), false);
+    const moved = [...h.loop.files.keys()].find((k) => k.includes('.orca-plan/ALR-123.done-'));
+    assert.ok(moved, [...h.loop.files.keys()].join(','));
+    assert.equal(h.loop.files.get(moved!), DONE_PLAN);
+  });
+  test('a plan with open items is kept', async () => {
+    const h = harness();
+    reported(h);
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    await launchLoop(h);
+    assert.equal(h.loop.files.get(PLAN), OPEN_PLAN);
+    assert.equal(h.store.workers[0]!.purpose, 'implement');
+  });
+});

@@ -131,6 +131,19 @@ describe('read, send, close, list', () => {
     assert.equal(h.store.rows.filter((x) => x.status === 'active').length, 1);
     assert.equal(h.store.rows.find((x) => x.status === 'active')!.verify, 'tests exist');
   });
+  test('a long or multi-line follow-up goes to a file in the plan folder; the terminal gets one line pointing at it (0.20.2)', async () => {
+    const h = harness();
+    await finished(h);
+    await h.svc.ops.read({ session: SESSION }, RUN);
+    const msg = 'Use the new checklist.\n- [ ] fix the slot key\n- [ ] fix the grants';
+    assert.equal((await h.svc.ops.send({ session: SESSION, message: msg, verify: 'v' }, RUN)).error, undefined);
+    const line = String(h.orca.sent[0]!.text);
+    assert.doesNotMatch(line, /\n/);
+    const rel = /read (\.orca-plan\/followup-[^ ]+\.md)/.exec(line)?.[1];
+    assert.ok(rel, line);
+    assert.equal(h.loop.files.get(`${h.store.workers[0]!.worktree}/${rel}`), msg);
+    assert.ok(h.loop.excluded.length > 0, 'plan folder kept out of git');
+  });
   test('send is refused while the worker is working and for non-assignees', async () => {
     const h = harness();
     await finished(h);

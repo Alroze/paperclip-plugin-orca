@@ -201,12 +201,27 @@ export interface LoopFiles {
   read(path: string): Promise<string | null>;
   /** Adds `dir/` to the repository's info/exclude (shared by all its worktrees) so plan files are never committed. */
   exclude(worktree: string, dir: string): Promise<void>;
+  /** Moves a file aside (same folder, new name); returns the new path, or null when it could not. */
+  archive?(path: string, suffix: string): Promise<string | null>;
+  /** Writes a file, creating its folder. */
+  write?(path: string, text: string): Promise<void>;
 }
 
 export const realFiles: LoopFiles = {
   async read(path) {
     const { readFile } = await import('node:fs/promises');
     try { return await readFile(path, 'utf8'); } catch { return null; }
+  },
+  async archive(path, suffix) {
+    const { rename } = await import('node:fs/promises');
+    const to = path.replace(/\.md$/, '') + `.${suffix}.md`;
+    try { await rename(path, to); return to; } catch { return null; }
+  },
+  async write(path, text) {
+    const { writeFile, mkdir } = await import('node:fs/promises');
+    const { dirname } = await import('node:path');
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, text, 'utf8');
   },
   async exclude(worktree, dir) {
     const { readFile, appendFile, mkdir } = await import('node:fs/promises');

@@ -34,8 +34,8 @@ test('commands and result fields each tool depends on', async () => {
   assert.deepEqual(calls.at(-1), ['terminal', 'close', '--terminal', 'term_1', '--tab', '--json']);
   await cli.worktreeRemove('/wt/x');
   assert.deepEqual(calls.at(-1), ['worktree', 'rm', '--worktree', 'path:/wt/x', '--json'], 'never --force, never --delete-branch');
-  await cli.send({ handle: 'term_1', session: 's', subject: 'Sub', text: 'body' });
-  assert.deepEqual(calls.at(-1), ['orchestration', 'send', '--to', 'term_1', '--type', 'dispatch', '--subject', 'Sub', '--body', 'body', '--json']);
+  await cli.send({ handle: 'term_1', session: 's', subject: 'Sub', text: 'body\n  more' });
+  assert.deepEqual(calls.at(-1), ['terminal', 'send', '--terminal', 'term_1', '--text', 'body more', '--enter', '--json'], 'typed into the worker terminal as one line; orchestration send needs a sender terminal');
   await cli.send({ handle: null, session: 's', subject: 'Sub', text: 'body' });
   assert.deepEqual(calls.at(-1), ['agent', 'send', 's', 'body', '--json']);
 });

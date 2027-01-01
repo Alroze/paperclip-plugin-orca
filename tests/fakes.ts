@@ -217,7 +217,9 @@ export function harness(over: Partial<Settings> = {}): Harness {
       return g;
     },
     checks: async (cmd, cwd) => { loop.runs.push({ cmd, cwd }); return loop.results.length > 1 ? loop.results.shift()! : loop.results[0]!; },
-    files: { read: async (p) => loop.files.get(p) ?? null, exclude: async (wt) => { loop.excluded.push(wt); } },
+    files: { read: async (p) => loop.files.get(p) ?? null, exclude: async (wt) => { loop.excluded.push(wt); },
+      archive: async (p, suffix) => { const t = loop.files.get(p); if (t === undefined) return null; const to = p.replace(/\.md$/, '') + `.${suffix}.md`; loop.files.delete(p); loop.files.set(to, t); return to; },
+      write: async (p, t) => { loop.files.set(p, t); } },
     sleep: async (ms) => { clock.t += ms; },
     now: () => clock.t,
     uuid: () => `eeeeeeee-0000-4000-8000-${String(++u).padStart(12, '0')}`,

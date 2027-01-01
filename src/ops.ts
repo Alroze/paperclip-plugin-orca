@@ -374,8 +374,13 @@ export class Ops {
     if (loop && !internal) {
       // A plan file that already has items (the Tech Lead wrote it, or an earlier loop) skips the planning phase; it is still
       // reviewed by another model unless it already carries the plan review section.
-      const text = await this.files.read(`${tree.path}/${loop.plan}`);
-      const items = planItems(text);
+      let text = await this.files.read(`${tree.path}/${loop.plan}`);
+      let items = planItems(text);
+      // A fully ticked plan is an earlier loop's finished work: set it aside so the new brief starts a fresh plan instead of a worker asking which one to follow.
+      if (items.total > 0 && items.open === 0 && this.files.archive) {
+        const moved = await this.files.archive(`${tree.path}/${loop.plan}`, `done-${new Date(this.d.now()).toISOString().replace(/[:.]/g, '-')}`);
+        if (moved) { this.d.log.info('finished plan set aside', { task: t.issue.identifier, plan: loop.plan, moved }); text = null; items = planItems(null); }
+      }
       if (items.total > 0 && planReviewed(text)) { fullBrief = `${brief}\n\n${loopSection(loop)}`; }
       else if (items.total > 0) { loop = { ...loop, phase: 'planReview' }; purpose = 'review'; reviewsRef = t.issue.identifier; fullBrief = planReviewBrief(loop); }
       else if (hasApproach(text)) { loop = { ...loop, phase: 'detail' }; purpose = 'detail'; fullBrief = detailBrief(loop); }
@@ -650,7 +655,17 @@ export class Ops {
       handle = await this.handleFor(cli, a, w);
       if (!handle) return fail('Could not find the worker\'s terminal in Orca.');
     }
-    try { await cli.send({ handle, session: w.sessionId, subject: `Follow-up for ${t.issue.identifier}`, text: message }); }
+    // A terminal agent's input takes one line: longer follow-ups go to a file in the worktree's git-ignored plan folder and the line points at it.
+    let text = message;
+    if (handle && (message.includes('\n') || message.length > 400) && w.worktree && this.files.write) {
+      const rel = `${PLAN_DIR}/followup-${t.issue.identifier.replace(/[^A-Za-z0-9_-]/g, '_')}-${this.d.now()}.md`;
+      try {
+        await this.files.exclude(w.worktree, PLAN_DIR);
+        await this.files.write(`${w.worktree}/${rel}`, message);
+        text = `Follow-up for ${t.issue.identifier}: read ${rel} in this worktree and act on it now; it answers any question you asked and supersedes conflicting earlier instructions.`;
+      } catch (e) { return fail(`Could not write the follow-up file, nothing was sent: ${err(e)}`); }
+    }
+    try { await cli.send({ handle, session: w.sessionId, subject: `Follow-up for ${t.issue.identifier}`, text }); }
     catch (e) { return fail(`Orca refused the message: ${err(e)}`); }
     const target = w.watchId ? (await this.d.store.get(run.companyId, w.watchId)) : null;
     const kind = target?.kind ?? 'session';

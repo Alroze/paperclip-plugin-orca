@@ -9,7 +9,7 @@
 //   agent read <session> --limit        result.entries[] {kind:'message', role, text}
 //   agent show <session>                result.places[0].lastAssistantMessage (OpenCode has no transcript)
 //   terminal read --terminal <h> --screen --limit   result.terminal.tail[] (the rendered screen; where OpenCode shows provider errors)
-//   orchestration send --to <handle> --type dispatch      (terminal agents)   agent send <session> <text> (chats)
+//   terminal send --terminal <handle> --text --enter      (terminal agents)   agent send <session> <text> (chats)
 //   terminal close --terminal <handle> --tab
 //   worktree rm --worktree path:<p>     (never --force, never --delete-branch)
 import path from 'node:path';
@@ -99,7 +99,8 @@ export function makeCli(s: Settings, exec: Exec = realExec): OrcaCli {
       return Array.isArray(t.tail) ? t.tail.map((l) => String(l)) : [];
     },
     async send(o) {
-      if (o.handle) await json(['orchestration', 'send', '--to', o.handle, '--type', 'dispatch', '--subject', o.subject, '--body', o.text], 'orchestration send');
+      // orchestration send needs a sending terminal (--from), which the plugin does not have; type into the worker's own terminal instead.
+      if (o.handle) await json(['terminal', 'send', '--terminal', o.handle, '--text', o.text.replace(/\s*\n\s*/g, ' '), '--enter'], 'terminal send');
       else if (o.session) await json(['agent', 'send', o.session, o.text], 'agent send');
       else throw new Error('no terminal handle or session to send to');
     },

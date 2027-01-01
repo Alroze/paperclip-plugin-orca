@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.2
+
+- **A finished plan no longer stalls a new loop.** When a loop starts on a worktree whose plan file is fully ticked (an earlier round's finished checklist), the file is moved aside to `<task>.done-<time>.md` and the new loop plans from scratch. On 1 Jan the ALR-1558 fix worker found the old restore-only checklist, asked which plan to follow, and waited about 1 h 40 min.
+- **Follow-ups reach terminal workers again.** `orca_worker_send` typed through `orca orchestration send`, which now needs a sending terminal the plugin does not have, so every send to a terminal worker failed with "Command failed". It now uses `orca terminal send` into the worker's own terminal. A multi-line or long follow-up is written to `.orca-plan/followup-<task>-<time>.md` (kept out of git), and the terminal gets one line pointing at it.
+
 ## 0.20.1
 
 - **The worker's result survives a lost transcript.** When a worker finishes with a final message longer than the 400-character excerpt, the "Orca worker finished" comment now also quotes the whole message (up to 12,000 characters), so a reviewer's PASS or BLOCK at the end is never lost. On 1 Jan two ALR-1558 reviews finished, but Orca no longer had their transcripts when the Developer came to read them, so both verdicts were lost.
