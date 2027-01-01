@@ -328,6 +328,7 @@ export function OrcaSettings({ context }: PluginPageProps) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saved, setSaved] = useState<string>('');
   const [status, setStatus] = useState<{ tone: 'ok' | 'error' | 'info'; text: string } | null>(null);
+  const [tab, setTab] = useState<SettingsTab>('models');
   const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -363,14 +364,30 @@ export function OrcaSettings({ context }: PluginPageProps) {
       {status && <div className={`banner ${status.tone}`} role="status">{status.text}</div>}
       {errors.length > 0 && <div className="banner error" role="alert"><strong>Fix these before saving</strong><ul style={{ margin: 0, paddingLeft: 18 }}>{errors.map((e, i) => <li key={i}>{e}</li>)}</ul></div>}
       {catalogQuery.data?.notes?.length ? <div className="banner info">{catalogQuery.data.notes.map((n, i) => <p key={i}>{n}</p>)}</div> : null}
-      <LanesCard s={draft} catalog={catalogQuery.data ?? undefined} set={set} />
-      <RoleLanesCards s={draft} set={set} say={(text) => setStatus({ tone: 'info', text })} />
-      <RulesCard s={draft} set={set} />
-      <ClaudeReadingCard s={draft} set={set} />
-      <CleanupCard s={draft} set={set} />
+      <div className="orca-tabs" role="tablist" aria-label="Orca bridge settings sections">
+        {SETTINGS_TABS.map((t) => (
+          <button key={t.id} type="button" role="tab" id={`orca-set-tab-${t.id}`} aria-selected={tab === t.id} aria-controls="orca-set-panel" tabIndex={tab === t.id ? 0 : -1}
+            className={`orca-tab${tab === t.id ? ' on' : ''}`} onClick={() => setTab(t.id)}
+            onKeyDown={(e) => { const i = SETTINGS_TABS.findIndex((x) => x.id === tab); const n = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (n) { e.preventDefault(); const next = SETTINGS_TABS[(i + n + SETTINGS_TABS.length) % SETTINGS_TABS.length]!.id; setTab(next); document.getElementById(`orca-set-tab-${next}`)?.focus(); } }}>
+            {t.label}
+          </button>))}
+      </div>
+      <div role="tabpanel" id="orca-set-panel" aria-labelledby={`orca-set-tab-${tab}`} style={{ display: 'grid', gap: 16 }}>
+      {tab === 'models' && <LanesCard s={draft} catalog={catalogQuery.data ?? undefined} set={set} />}
+      {tab === 'lanes' && <RoleLanesCards s={draft} set={set} say={(text) => setStatus({ tone: 'info', text })} />}
+      {tab === 'review' && <RulesCard s={draft} set={set} />}
+      {tab === 'claude' && <ClaudeReadingCard s={draft} set={set} />}
+      {tab === 'cleanup' && <CleanupCard s={draft} set={set} />}
+      </div>
     </section>
   );
 }
+
+type SettingsTab = 'models' | 'lanes' | 'review' | 'claude' | 'cleanup';
+const SETTINGS_TABS: { id: SettingsTab; label: string }[] = [
+  { id: 'models', label: 'Models and roles' }, { id: 'lanes', label: 'Lanes per role' }, { id: 'review', label: 'Who reviews what' },
+  { id: 'claude', label: 'Claude reading' }, { id: 'cleanup', label: 'Cleanup' },
+];
 
 /** Reset keeps the settings that are not on this page. */
 function pickKeep(d: Settings): Partial<Settings> {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.2
+
+- **The Orca bridge settings page has tabs:** Models and roles, Lanes per role, Who reviews what, Claude reading and Cleanup. Save, Discard and the list of problems to fix stay above the tabs, so a problem on another tab is still shown.
+
 ## 0.19.1 (2027-01-01)
 
 - **The Orca bridge page has tabs:** Lanes now, Check loops, Usage and cost, History and Capacity changes. The page remembers the last tab, and the tabs work with the arrow keys.
