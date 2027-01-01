@@ -260,9 +260,13 @@ export class Ops {
     try { r = await (this.d.checks ?? realChecks)(l.checks, w.worktree, ms); }
     catch (e) { r = { ok: false, code: null, output: err(e), timedOut: false }; }
     const line = checksLine(l, r);
-    if (r.ok && items.open === 0) {
-      await done('green', line);
-      await say([head('Check loop finished'), `- ${line}; plan complete (${items.total} item${items.total === 1 ? '' : 's'}).`].join('\n'));
+    // Green twice with the same unchecked items: the work is done but the boxes were not ticked. Review decides, no more rounds.
+    const stuckTicks = r.ok && items.open > 0 && l.lastOpen === items.open;
+    if (r.ok && (items.open === 0 || stuckTicks)) {
+      await done('green', stuckTicks ? `${line}; ${items.open} plan item(s) still unticked after a green round, sent to review` : line);
+      await say([head('Check loop finished'), stuckTicks
+        ? `- ${line}, but ${items.open} plan item${items.open === 1 ? ' is' : 's are'} still unticked in \`${l.plan}\` after two green rounds. Sent to review, which judges whether those items are really done.`
+        : `- ${line}; plan complete (${items.total} item${items.total === 1 ? '' : 's'}).`].join('\n'));
       let chained: { launched: boolean; text: string } | null = null;
       if (w.watchId) {
         try { chained = await this.chainReview(w.watchId, w.companyId); }
@@ -275,9 +279,9 @@ export class Ops {
     }
     const why = !r.ok ? line : `checks pass but ${items.open} plan item${items.open === 1 ? ' is' : 's are'} still open in round ${l.round} of ${l.maxRounds}`;
     if (l.round < l.maxRounds) {
-      const spec: LoopSpec = { ...l, round: l.round + 1 };
+      const spec: LoopSpec = { ...l, round: l.round + 1, lastOpen: r.ok ? items.open : undefined };
       const brief = r.ok
-        ? `${l.brief}\n\n## Where the previous round stopped\nThe checks pass, but ${items.open} plan item(s) are still unchecked. Continue with the next unchecked item.\n\n${loopSection(spec)}`
+        ? `${l.brief}\n\n## Where the previous round stopped\nThe checks pass, but ${items.open} plan item(s) are still unchecked. Continue with the next unchecked item. If an unchecked item is already done, tick it (\`- [x]\`) in the plan file and say what proves it; ticking is how the loop knows you finished.\n\n${loopSection(spec)}`
         : nextRoundBrief(l, r);
       await say([head(`Check loop: round ${l.round} not done`), `- ${why}. Launching round ${spec.round} of ${l.maxRounds} with the output.`, !r.ok ? ['```', tail(r.output, 1500), '```'].join('\n') : null].filter(Boolean).join('\n'));
       const e = await next('implement', brief, spec, undefined, why);

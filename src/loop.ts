@@ -5,6 +5,8 @@
 import { execFile } from 'node:child_process';
 
 export interface LoopSpec {
+  /** Open plan items after the previous green round; the same count again means the boxes were not ticked. */
+  lastOpen?: number;
   /** Shell command run in the worktree; exit 0 = pass. */
   checks: string;
   maxRounds: number;

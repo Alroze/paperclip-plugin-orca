@@ -113,6 +113,19 @@ describe('check loop (0.19.0): flow', () => {
     await finish(h);
     assert.match(h.orca.launched[1]!.prompt!, /2 plan item\(s\) are still unchecked/);
   });
+  test('green twice with the same unticked items goes to review instead of another round', async () => {
+    const h = harness();
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    reported(h);
+    await launchLoop(h);
+    h.loop.results = [GREEN, GREEN];
+    await finish(h);
+    const launchedAfterFirst = h.orca.launched.length;
+    assert.match(h.orca.launched[launchedAfterFirst - 1]!.prompt!, /tick it/);
+    await finish(h);
+    assert.ok(heads(h).includes('Check loop finished'), heads(h).join(' | '));
+    assert.equal(h.store.workers.filter((w) => w.purpose === 'implement').length, 2, 'no third build round');
+  });
   test('still red after maxRounds: stops, not sent to review, assignee woken once', async () => {
     const h = harness();
     h.loop.files.set(PLAN, OPEN_PLAN);

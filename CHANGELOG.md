@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.3
+
+- **Check loop: no wasted rounds over unticked boxes.** When the checks pass twice in a row with the same plan items still unticked, the loop sends the work to review (which judges those items) instead of launching more rounds. The next-round brief also says to tick an item that is already done. This happened on ALR-1558, which used three extra rounds.
+
 ## 0.19.2
 
 - **The Orca bridge settings page has tabs:** Models and roles, Lanes per role, Who reviews what, Claude reading and Cleanup. Save, Discard and the list of problems to fix stay above the tabs, so a problem on another tab is still shown.
