@@ -120,6 +120,24 @@ describe('poll', () => {
     await tick(h, 3);
     assert.equal(h.cliCalls.n, 3);
   });
+  test('a long final message is kept whole in the comment, so the verdict survives a lost transcript', async () => {
+    const h = harness();
+    await addSession(h);
+    const long = `Summary ${'x'.repeat(600)}\n\nVERDICT: BLOCK on 173fed6b (missing cancellation test)`;
+    h.agents.list = [worker({ state: 'done', lastAssistantMessage: long })];
+    await tick(h, 2);
+    const body = h.comments[0]!.body;
+    assert.match(body, /Full final message/);
+    assert.match(body, /> VERDICT: BLOCK on 173fed6b/);
+    assert.match(body, /durable result/);
+  });
+  test('a short final message is not repeated', async () => {
+    const h = harness();
+    await addSession(h);
+    h.agents.list = [worker({ state: 'done', lastAssistantMessage: 'PASS on abc123.' })];
+    await tick(h, 2);
+    assert.doesNotMatch(h.comments[0]!.body, /Full final message/);
+  });
   test('a finished worker fires after two checks: comment, explicit wakeup, watch done', async () => {
     const h = harness();
     await addSession(h);

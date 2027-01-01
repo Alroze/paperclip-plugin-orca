@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.1
+
+- **The worker's result survives a lost transcript.** When a worker finishes with a final message longer than the 400-character excerpt, the "Orca worker finished" comment now also quotes the whole message (up to 12,000 characters), so a reviewer's PASS or BLOCK at the end is never lost. On 1 Jan two ALR-1558 reviews finished, but Orca no longer had their transcripts when the Developer came to read them, so both verdicts were lost.
+
 ## 0.20.0
 
 - **Two-step planning in the check loop.** The plan role (Opus) now does the hard thinking: it studies the code and writes the approach (design decisions, rejected alternatives, risks, coarse steps) with no checklist. A new **plan detail** role (Sonnet) then turns that approach into the fine-grained checklist that smaller models implement. After that, the independent plan review and the build rounds run as before. The reviewer is checked for independence against the checklist writer.

@@ -52,6 +52,14 @@ const CLOSED = new Set(['done', 'cancelled']);
 const fail = (error: string): ToolOut => ({ error });
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 const excerpt = (s?: string) => (s ?? '').replace(/\s+/g, ' ').trim().slice(0, 400);
+/** The worker's whole final message, kept in the comment because Orca may drop the transcript soon after the session ends. */
+export const FULL_RESULT_MAX = 12_000;
+export function fullResult(s?: string | null): string | null {
+  const t = (s ?? '').trim();
+  if (t.length <= 400) return null;
+  const body = t.length > FULL_RESULT_MAX ? `${t.slice(0, FULL_RESULT_MAX)}\n[… ${t.length - FULL_RESULT_MAX} more characters cut]` : t;
+  return body.split('\n').map((l) => `> ${l}`).join('\n');
+}
 
 export function age(ms: number): string {
   const m = Math.max(0, Math.floor(ms / 60_000));
@@ -329,12 +337,14 @@ export class OrcaService {
       ? [`- ${w.kind} \`${w.target}\`: **${d.outcome === 'closed' ? 'closed or not found' : d.progress.lastState}**`]
       : d.rows.map((a) => `- \`${a.agent ?? '?'}\` session \`${a.orcaSessionId}\` in \`${a.workspace ?? '?'}\`: **${a.state}**${a.lastAssistantMessage ? `. Last message: "${excerpt(a.lastAssistantMessage)}"` : ''}`);
     const sessionHint = w.kind === 'session' ? w.target : '<session>';
+    const full = d.outcome === 'closed' ? [] : d.rows.flatMap((a) => { const f = fullResult(a.lastAssistantMessage); return f ? [`\n**Full final message of \`${a.orcaSessionId}\`** (kept here; the Orca transcript may be gone later):\n${f}`] : []; });
     return [
       `**${head}** (automated Orca bridge, ${new Date(now).toISOString().slice(0, 16).replace('T', ' ')} UTC)`,
       ...lines,
       w.kind === 'worktree' ? `- Worktree watched: \`${w.target}\`` : null,
       `- To verify: ${w.verify}`,
-      `Read the full result with \`orca agent read ${sessionHint}\`, verify it, then continue the flow. Clear the backstop monitor once the worker's work is done. If you send the worker more work, register it again with \`orca_watch_add\`.`,
+      ...full,
+      `${full.length ? 'This comment holds the full final message: treat it as the durable result (verdict included) if `orca agent read` no longer finds the transcript. ' : ''}Read the full result with \`orca agent read ${sessionHint}\`, verify it, then continue the flow. Clear the backstop monitor once the worker's work is done. If you send the worker more work, register it again with \`orca_watch_add\`.`,
     ].filter(Boolean).join('\n');
   }
 }
