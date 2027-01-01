@@ -186,8 +186,8 @@ export class Ops {
     const l = w ? readLoop(w.loop) : null;
     if (!w || !l || l.state !== 'checking' || !w.worktree) return;
     const target = await this.svc.rowIssue(w);
-    const done = async () => this.d.store.updateWorker(w.id, { loop: JSON.stringify({ ...l, state: 'done' }) });
-    if (!target || CLOSED.has(target.issue.status)) { await done(); return; }
+    const done = async (outcome: string, note?: string) => this.d.store.updateWorker(w.id, { loop: JSON.stringify({ ...l, state: 'done', outcome, ...(note ? { note } : {}) }) });
+    if (!target || CLOSED.has(target.issue.status)) { await done('task_closed'); return; }
     const say = async (body: string) => {
       try { await this.d.issues.comment(target.issue.id, body, w.companyId, target.acting); }
       catch (e) { this.d.log.warn('check loop comment failed', { task: w.issueIdentifier, error: err(e) }); }
@@ -208,7 +208,7 @@ export class Ops {
       return null;
     };
     const stop = async (title: string, lines: string[]) => {
-      await done();
+      await done('stopped', title);
       await say([head(title), ...lines, `The plan and all commits are in \`${w.worktree}\`. To continue the loop, launch again with the same \`loop\` (the plan file is reused, so the planning phase is skipped).`].join('\n'));
       await wake(title);
     };
@@ -219,7 +219,7 @@ export class Ops {
       const spec: LoopSpec = { ...l, phase: 'build', round: 1 };
       await say([head(title), `- \`${l.plan}\`: ${items.open} open item${items.open === 1 ? '' : 's'}. Launching implementation round 1 of ${l.maxRounds}.`].join('\n'));
       const e = await next('implement', `${l.brief}\n\n${loopSection(spec)}`, spec);
-      await done();
+      await done(e ? 'launch_failed' : 'next', e ?? undefined);
       if (e) { await say(`${head('Check loop could not launch implementation round 1')}\n- ${e}\nLaunch it yourself with the same \`loop\`; the plan is kept.`); await wake('launch-build'); }
     };
     if (l.phase === 'planReview') {
@@ -233,7 +233,7 @@ export class Ops {
         const spec: LoopSpec = { ...l, phase: 'planReview' };
         await say([head('Plan written'), `- \`${l.plan}\`: ${items.open} open item${items.open === 1 ? '' : 's'}. Launching the independent plan review.`].join('\n'));
         const e = await next('review', planReviewBrief(spec), spec, w.id);
-        await done();
+        await done(e ? 'launch_failed' : 'next', e ?? undefined);
         if (e) { await say(`${head('Check loop could not launch the plan review')}\n- ${e}\nLaunch again with the same \`loop\` when a review lane is free; the plan is kept and gets reviewed then.`); await wake('launch-plan-review'); }
         return;
       }
@@ -241,7 +241,7 @@ export class Ops {
       if (l.planRound < PLAN_ROUNDS) {
         const spec: LoopSpec = { ...l, planRound: l.planRound + 1 };
         const e = await next('plan', planBrief(spec, problem), spec);
-        await done();
+        await done(e ? 'launch_failed' : 'next', e ?? undefined);
         if (e) { await say(`${head('Check loop could not relaunch the planner')}\n- ${problem}\n- ${e}`); await wake('launch-plan'); }
         return;
       }
@@ -255,7 +255,7 @@ export class Ops {
     catch (e) { r = { ok: false, code: null, output: err(e), timedOut: false }; }
     const line = checksLine(l, r);
     if (r.ok && items.open === 0) {
-      await done();
+      await done('green', line);
       await say([head('Check loop finished'), `- ${line}; plan complete (${items.total} item${items.total === 1 ? '' : 's'}).`].join('\n'));
       let chained: { launched: boolean; text: string } | null = null;
       if (w.watchId) {
@@ -275,7 +275,7 @@ export class Ops {
         : nextRoundBrief(l, r);
       await say([head(`Check loop: round ${l.round} not done`), `- ${why}. Launching round ${spec.round} of ${l.maxRounds} with the output.`, !r.ok ? ['```', tail(r.output, 1500), '```'].join('\n') : null].filter(Boolean).join('\n'));
       const e = await next('implement', brief, spec);
-      await done();
+      await done(e ? 'launch_failed' : 'next', e ?? why);
       if (e) { await say(`${head(`Check loop could not launch round ${spec.round}`)}\n- ${e}\nLaunch it yourself with the same \`loop\`; the plan and commits are kept.`); await wake(`launch-${spec.round}`); }
       return;
     }

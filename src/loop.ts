@@ -22,6 +22,10 @@ export interface LoopSpec {
   planRound: number;
   /** pending: worker running; checking: checks started at checkingAt; done: no further action. */
   state: 'pending' | 'checking' | 'done';
+  /** How this worker's loop step ended (0.19.1): next (handed to the next step), green, stopped, launch_failed, task_closed. */
+  outcome?: string;
+  /** One line about that step: the checks result, or why it stopped. */
+  note?: string;
   checkingAt: number | null;
 }
 

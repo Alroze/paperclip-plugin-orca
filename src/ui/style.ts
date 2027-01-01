@@ -2,7 +2,7 @@
 /** Shared styles for the plugin's pages. Host theme variables only, so light and dark both work. */
 export const css = `
 .orca{display:grid;gap:16px;font-size:13px;min-width:0;max-width:1180px;padding:2px;color:var(--foreground)}.orca *{box-sizing:border-box}
-.orca h2{font-size:18px;margin:0}.orca h3{font-size:14px;font-weight:600;margin:0}.orca p{margin:0}.orca .muted{color:var(--muted-foreground)}.orca .hint{color:var(--muted-foreground);font-size:12px}
+.orca h2{font-size:18px;margin:0}.orca .orca-tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--border);margin:12px 0}.orca .orca-tab{background:none;border:0;border-bottom:2px solid transparent;padding:8px 12px;font:inherit;font-size:13px;color:var(--muted-foreground);cursor:pointer;margin-bottom:-1px}.orca .orca-tab:hover{color:var(--foreground)}.orca .orca-tab.on{color:var(--foreground);border-bottom-color:var(--primary);font-weight:600}.orca .orca-tab:focus-visible{outline:2px solid var(--ring);outline-offset:2px}.orca h3{font-size:14px;font-weight:600;margin:0}.orca p{margin:0}.orca .muted{color:var(--muted-foreground)}.orca .hint{color:var(--muted-foreground);font-size:12px}
 .orca button,.orca select,.orca input{font:inherit}.orca :focus-visible{outline:2px solid var(--ring,#2563eb);outline-offset:2px}
 .orca .card{border:1px solid var(--border);border-radius:10px;padding:14px 16px;display:grid;gap:10px;min-width:0}
 .orca .row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}.orca .spread{justify-content:space-between}

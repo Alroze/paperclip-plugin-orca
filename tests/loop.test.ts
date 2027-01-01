@@ -187,3 +187,29 @@ describe('check loop (0.19.0): plan review', () => {
     assert.equal(h.wakes.length, 1);
   });
 });
+
+describe('check loop (0.19.1): page view', () => {
+  test('loopsView lists a loop with its steps, status and plan progress', async () => {
+    const { loopsView } = await import('../src/loops.ts');
+    const h = harness();
+    reported(h);
+    await launchLoop(h);
+    let v = await loopsView(h.svc, (await import('./fakes.ts')).COMPANY);
+    assert.equal(v.loops.length, 1);
+    assert.equal(v.loops[0]!.status, 'planning');
+    assert.equal(v.counts.running, 1);
+    h.loop.files.set(PLAN, RAW_PLAN);
+    await finish(h);
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    await finish(h);
+    h.loop.results = [RED];
+    await finish(h);
+    v = await loopsView(h.svc, (await import('./fakes.ts')).COMPANY);
+    const l = v.loops[0]!;
+    assert.deepEqual(l.steps.map((s) => s.phase), ['plan', 'planReview', 'build', 'build']);
+    assert.equal(l.status, 'building');
+    assert.match(l.statusText, /round 2 of 3/);
+    assert.deepEqual(l.planItems, { total: 2, open: 2 });
+    assert.match(l.steps[2]!.note!, /checks failed \(exit 1\) in round 1/);
+  });
+});

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { loopsView } from './loops.ts';
 import { definePlugin, runWorker, type PluginContext } from '@paperclipai/plugin-sdk';
 import { applyOverlay, type AgentsPort } from './capacity-tools.ts';
 import { DEFAULTS, parseSettings, validateSettings } from './config.ts';
@@ -145,6 +146,11 @@ export function register(ctx: PluginContext, svc: OrcaService, store: UsageStore
   ctx.data.register('usage', async (p) => {
     if (typeof p.companyId !== 'string' || !p.companyId) throw new Error('companyId is required');
     return usageView(svc, store, p.companyId);
+  });
+  // The Orca bridge page's "Check loops" section (0.19.1). Reads only; no Orca CLI call.
+  ctx.data.register('loops', async (p) => {
+    if (typeof p.companyId !== 'string' || !p.companyId) throw new Error('companyId is required');
+    return loopsView(svc, p.companyId);
   });
   ctx.jobs.register('poll', () => inBackground(async () => { await svc.poll(); }));
 }

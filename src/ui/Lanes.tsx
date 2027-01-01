@@ -6,6 +6,7 @@ import type { DailyLimitStatus, LaneStatus, LanesStatus, RoleCount, RoleKey, Rol
 import type { GroupStat, HistoryRange, LanesHistory } from '../history.ts';
 import { css } from './style.ts';
 import { UsageSection } from './Usage.tsx';
+import { LoopsSection } from './Loops.tsx';
 
 /** The page's route under the company prefix (manifest slot `orca-lanes-page`). */
 export const LANES_ROUTE = '/orca-bridge';
@@ -400,9 +401,19 @@ function CapacitySection({ companyId, nav }: { companyId: string; nav: ReturnTyp
   );
 }
 
+type TabId = 'lanes' | 'loops' | 'usage' | 'history' | 'capacity';
+const TABS: { id: TabId; label: string }[] = [
+  { id: 'lanes', label: 'Lanes now' }, { id: 'loops', label: 'Check loops' }, { id: 'usage', label: 'Usage and cost' },
+  { id: 'history', label: 'History' }, { id: 'capacity', label: 'Capacity changes' },
+];
+const TAB_KEY = 'orca-bridge-tab';
+const initialTab = (): TabId => { try { const v = globalThis.localStorage?.getItem(TAB_KEY); return TABS.some((t) => t.id === v) ? v as TabId : 'lanes'; } catch { return 'lanes'; } };
+
 export function OrcaLanesPage({ context }: PluginPageProps) {
   const companyId = context.companyId ?? '';
   const nav = useHostNavigation();
+  const [tab, setTabState] = useState<TabId>(initialTab);
+  const setTab = (t: TabId) => { setTabState(t); try { globalThis.localStorage?.setItem(TAB_KEY, t); } catch { /* private mode */ } };
   const q = usePluginData<LanesStatus>('lanes-status', { companyId });
   const refresh = useRef(q.refresh);
   refresh.current = q.refresh;
@@ -426,6 +437,17 @@ export function OrcaLanesPage({ context }: PluginPageProps) {
           <a className="btn" style={{ textDecoration: 'none' }} {...nav.linkProps('/company/settings/orca')}>Lane settings</a>
         </div>
       </div>
+      <div className="orca-tabs" role="tablist" aria-label="Orca bridge views">
+        {TABS.map((t) => (
+          <button key={t.id} type="button" role="tab" id={`orca-tab-${t.id}`} aria-selected={tab === t.id} aria-controls={`orca-panel-${t.id}`} tabIndex={tab === t.id ? 0 : -1}
+            className={`orca-tab${tab === t.id ? ' on' : ''}`} onClick={() => setTab(t.id)}
+            onKeyDown={(e) => { const i = TABS.findIndex((x) => x.id === tab); const n = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (n) { e.preventDefault(); const next = TABS[(i + n + TABS.length) % TABS.length]!.id; setTab(next); document.getElementById(`orca-tab-${next}`)?.focus(); } }}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+      <div role="tabpanel" id={`orca-panel-${tab}`} aria-labelledby={`orca-tab-${tab}`}>
+      {tab === 'lanes' && (<>
       <p className="muted">Orca workers running now for this company, by role and by model lane. A worker is active while its Orca session is working, or for its first 10 minutes before it reports, the same rule the lane caps use at launch.</p>
       <p className="hint" role="status" aria-live="polite">
         {d ? `Updated ${clock(d.generatedAt)}. Refreshes every 30 seconds.` : q.loading ? 'Loading…' : ''}
@@ -496,9 +518,12 @@ export function OrcaLanesPage({ context }: PluginPageProps) {
           </section>
         </>
       )}
-      <UsageSection companyId={companyId} />
-      <CapacitySection companyId={companyId} nav={nav} />
-      <HistorySection companyId={companyId} />
+      </>)}
+      {tab === 'loops' && <LoopsSection companyId={companyId} nav={nav} />}
+      {tab === 'usage' && <UsageSection companyId={companyId} />}
+      {tab === 'history' && <HistorySection companyId={companyId} />}
+      {tab === 'capacity' && <CapacitySection companyId={companyId} nav={nav} />}
+      </div>
     </section>
   );
 }
