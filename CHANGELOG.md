@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.19.0 (2027-01-01)
+
+- **Check loop: plan, plan review, then build until green.** `orca_worker_launch` takes `loop: {checks, maxRounds?, timeoutMinutes?, plan?}` for implementation.
+  - **Plan:** a planning worker (plan lane) reads the brief (the specification) and the code and writes a micro-task checklist to `.orca-plan/<task>.md`. Each item names its files, exact names and types, its tests and "done when". No code is changed.
+  - **Plan review:** an independent reviewer on a different model and provider (the usual review rules, judging the planner) checks the plan against the specification and the code. It fixes gaps, wrong assumptions, oversized items and missing tests in place, and adds a `## Plan review` section.
+  - **Build:** implementation rounds work through the plan with a fresh session each round. After each round the plugin runs `checks` in the worktree itself. Red, or plan items still open: the next round starts with the failing output. Green with the plan complete: the auto-review starts. At most `maxRounds` (default 4); then the loop stops and the assignee is woken once.
+  - A plan file that already has items skips planning; without the review section it is still reviewed first.
+  - The plan folder is added to the repository's `info/exclude`, so plans are never committed.
+  - Agents are woken once, when the loop ends, not after each round.
+- New setting `requireLoop` (default off): implementation launches must use the loop.
+- A check step lost to a restart is run again after 45 minutes. Migration 012 adds `worker.loop` (additive). No new capability.
+
 ## 0.17.0 (2026-12-31)
 
 - **Usage and cost of Orca workers.** The Orca bridge page has a "Usage and cost" section (by lane, model and role; today UTC and the last 7 days), and the task's Orca tab shows tokens and cost per worker. Billed (gateway) and API-equivalent (Claude subscription) amounts are kept apart. A worker whose usage cannot be measured says "usage unknown".

@@ -20,7 +20,7 @@ const pg = await startPg();
 const skip = !pg;
 let store: PgStore;
 let usageStore: PgUsageStore;
-const migration = ['001_init.sql', '002_workers.sql', '003_worker_roles.sql', '004_worker_lane.sql', '005_lane_waiter.sql', '006_worker_reviews_issue.sql', '007_worker_handoff.sql', '008_worker_task_idx.sql', '009_capacity.sql', '010_worker_auto_review.sql', '011_worker_usage.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')).join('\n');
+const migration = ['001_init.sql', '002_workers.sql', '003_worker_roles.sql', '004_worker_lane.sql', '005_lane_waiter.sql', '006_worker_reviews_issue.sql', '007_worker_handoff.sql', '008_worker_task_idx.sql', '009_capacity.sql', '010_worker_auto_review.sql', '011_worker_usage.sql', '012_worker_loop.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')).join('\n');
 
 before(async () => {
   if (!pg) return;
@@ -92,7 +92,7 @@ describe('PgStore', { skip }, () => {
     assert.equal(row.sessionId, null);
   });
   test('workers: insert, patch, claim-before-close is won once, markFired, company scoping', async () => {
-    const base = { companyId: COMPANY, issueId: ISSUE, issueIdentifier: 'ALR-123', agentId: AGENT, runId: null, source: 'launched' as const, agentKind: 'claude', model: 'claude-sonnet-5-6', rule: 'claude:claude-sonnet-5-6', dataClass: 'code', purpose: 'implement', provider: 'anthropic', reviewsWorkerId: null, reviewsIssueId: OTHER_ISSUE_ID, handoffAt: null, lane: 2, autoReview: null,
+    const base = { companyId: COMPANY, issueId: ISSUE, issueIdentifier: 'ALR-123', agentId: AGENT, runId: null, source: 'launched' as const, agentKind: 'claude', model: 'claude-sonnet-5-6', rule: 'claude:claude-sonnet-5-6', dataClass: 'code', purpose: 'implement', provider: 'anthropic', reviewsWorkerId: null, reviewsIssueId: OTHER_ISSUE_ID, handoffAt: null, lane: 2, autoReview: null, loop: null,
       worktree: '/x/w', repo: 'r', terminalHandle: 'term_1', sessionId: null, watchId: ID(9), launchedAt: Date.parse('2026-12-26T10:00:00Z'), collectedAt: null, firedAt: null, missCount: 0, closingAt: null, closedAt: null, closeReason: null };
     await store.insertWorker({ id: ID(20), ...base });
     await store.updateWorker(ID(20), { sessionId: SESSION, collectedAt: Date.parse('2026-12-26T10:30:00Z') });

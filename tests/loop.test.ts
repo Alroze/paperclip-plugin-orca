@@ -1,0 +1,189 @@
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { RUN, WORKTREE, harness, worker, type Harness } from './fakes.ts';
+import { nextRoundBrief, parseLoop, planBrief, planItems } from '../src/loop.ts';
+
+const PLAN = `${WORKTREE}/.orca-plan/ALR-123.md`;
+const RAW_PLAN = '# Plan\n- [ ] add parser test\n- [ ] add parser\n';
+const OPEN_PLAN = '# Plan\n## Plan review\n- split item 2\n- [ ] add parser test\n- [ ] add parser\n';
+const DONE_PLAN = '# Plan\n## Plan review\n- ok\n- [x] add parser test\n- [x] add parser\n';
+const RED = { ok: false, code: 1, output: 'FAIL parser.test.ts > rejects empty input\nexpected error', timedOut: false };
+const GREEN = { ok: true, code: 0, output: 'all green', timedOut: false };
+
+const reported = (h: Harness) => { h.agents.list = [worker({ state: 'done', updatedAt: h.clock.t + 1000 })]; };
+const tick = async (h: Harness, n = 1) => { for (let i = 0; i < n; i++) { h.clock.t += 60_000; await h.svc.poll(); } };
+const launchLoop = (h: Harness, over: Record<string, unknown> = {}) => h.svc.ops.launch({
+  task: 'ALR-123', worktree: WORKTREE, brief: 'Build the parser.', data: 'code', verify: 'parser done',
+  loop: { checks: 'pnpm test parser', maxRounds: 3 }, autoReview: { brief: 'Review read-only.', verify: 'PASS or BLOCK' }, ...over,
+}, RUN);
+/** Lets the newest worker finish: the watch fires, then the loop step runs to its end. */
+async function finish(h: Harness) {
+  reported(h);
+  await tick(h, 2);
+  await h.svc.ops.loopsIdle();
+}
+const heads = (h: Harness) => h.comments.map((c) => c.body.split('\n')[0]!.replace(/ \(automated.*$/, '').replace(/\*\*/g, ''));
+
+describe('check loop (0.19.0): pure parts', () => {
+  test('parseLoop: defaults, plan path per task, and refusals', () => {
+    const l = parseLoop({ checks: 'pnpm test' }, 'spec', 'ALR-9');
+    assert.ok(!('error' in l));
+    if ('error' in l) return;
+    assert.equal(l.maxRounds, 4);
+    assert.equal(l.timeoutMinutes, 15);
+    assert.equal(l.plan, '.orca-plan/ALR-9.md');
+    assert.match((parseLoop({}, 'b', 'A') as { error: string }).error, /checks is required/);
+    assert.match((parseLoop({ checks: 'x', maxRounds: 9 }, 'b', 'A') as { error: string }).error, /maxRounds/);
+    assert.match((parseLoop({ checks: 'x', plan: '../etc/x' }, 'b', 'A') as { error: string }).error, /inside the worktree/);
+  });
+  test('planItems counts open and done checklist items', () => {
+    assert.deepEqual(planItems(OPEN_PLAN), { total: 2, open: 2 });
+    assert.deepEqual(planItems('- [x] a\n- [ ] b\n* [X] c'), { total: 3, open: 1 });
+    assert.deepEqual(planItems(null), { total: 0, open: 0 });
+  });
+  test('briefs: planner gets the spec and no-code rule; a retry round gets the failing output', () => {
+    const l = parseLoop({ checks: 'pnpm test' }, 'Build the parser.', 'ALR-1');
+    if ('error' in l) throw new Error(l.error);
+    const pb = planBrief(l);
+    assert.match(pb, /Planning only/);
+    assert.match(pb, /Build the parser\./);
+    assert.match(pb, /\.orca-plan\/ALR-1\.md/);
+    const nb = nextRoundBrief(l, RED);
+    assert.match(nb, /rejects empty input/);
+    assert.match(nb, /round 2 of 4/);
+  });
+});
+
+describe('check loop (0.19.0): flow', () => {
+  test('no plan yet: a planner writes it, another model and provider reviews it, then implementation round 1', async () => {
+    const h = harness();
+    reported(h);
+    const r = await launchLoop(h);
+    assert.equal(r.error, undefined, r.error);
+    assert.equal(h.store.workers[0]!.purpose, 'plan');
+    assert.match(h.orca.launched[0]!.prompt!, /Planning only/);
+    assert.match(h.comments.at(-1)!.body, /planning phase/);
+    assert.deepEqual(h.loop.excluded, [WORKTREE]);
+    h.loop.files.set(PLAN, RAW_PLAN);
+    await finish(h);
+    const planner = h.store.workers[0]!;
+    const rev = h.store.workers.find((w) => w.purpose === 'review');
+    assert.ok(rev, heads(h).join(' | '));
+    assert.equal(rev!.reviewsWorkerId, planner.id, 'the plan review judges the planner');
+    assert.notEqual(rev!.provider, planner.provider, 'reviewer provider differs from the planner');
+    assert.notEqual(rev!.model, planner.model);
+    assert.match(h.orca.launched[1]!.prompt!, /Plan review only/);
+    assert.equal(h.store.workers.filter((w) => w.purpose === 'implement').length, 0, 'no code before the plan review');
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    await finish(h);
+    const impl = h.store.workers.find((w) => w.purpose === 'implement');
+    assert.ok(impl, heads(h).join(' | '));
+    assert.match(h.orca.launched[2]!.prompt!, /Build the parser\.[\s\S]*round 1 of 3/);
+    assert.ok(impl!.autoReview, 'auto-review request moved to the implementation worker');
+    assert.equal(h.store.workers[0]!.autoReview, null);
+    assert.ok(heads(h).includes('Plan written'));
+    assert.ok(heads(h).includes('Plan reviewed'));
+    assert.equal(h.wakes.length, 0, 'nobody woken between phases');
+  });
+  test('red checks start a fresh round with the output; green with the plan done starts the review, one wake at most', async () => {
+    const h = harness();
+    h.loop.files.set(PLAN, OPEN_PLAN); // the Tech Lead wrote the plan: no planning phase
+    reported(h);
+    assert.equal((await launchLoop(h)).error, undefined);
+    assert.equal(h.store.workers[0]!.purpose, 'implement');
+    h.loop.results = [RED, GREEN];
+    await finish(h);
+    assert.equal(h.loop.runs.length, 1);
+    assert.equal(h.loop.runs[0]!.cwd, WORKTREE);
+    assert.match(h.orca.launched[1]!.prompt!, /rejects empty input[\s\S]*round 2 of 3/);
+    assert.ok(heads(h).includes('Check loop: round 1 not done'));
+    h.loop.files.set(PLAN, DONE_PLAN);
+    await finish(h);
+    assert.ok(heads(h).includes('Check loop finished'), heads(h).join(' | '));
+    const review = h.store.workers.find((w) => w.purpose === 'review');
+    assert.ok(review, 'review launched after green');
+    assert.equal(h.wakes.length, 0, 'the review wakes the assignee later, not the loop');
+  });
+  test('green checks with open plan items continue with the next items', async () => {
+    const h = harness();
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    reported(h);
+    await launchLoop(h);
+    h.loop.results = [GREEN];
+    await finish(h);
+    assert.match(h.orca.launched[1]!.prompt!, /2 plan item\(s\) are still unchecked/);
+  });
+  test('still red after maxRounds: stops, not sent to review, assignee woken once', async () => {
+    const h = harness();
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    reported(h);
+    await launchLoop(h, { loop: { checks: 'pnpm test parser', maxRounds: 2 } });
+    h.loop.results = [RED];
+    await finish(h);
+    await finish(h);
+    assert.ok(heads(h).includes('Check loop stopped after 2 rounds'), heads(h).join(' | '));
+    assert.equal(h.store.workers.filter((w) => w.purpose === 'review').length, 0);
+    assert.equal(h.wakes.filter((w) => w.reason === 'orca_loop_ended').length, 1);
+    await tick(h, 3);
+    await h.svc.ops.loopsIdle();
+    assert.equal(h.wakes.filter((w) => w.reason === 'orca_loop_ended').length, 1, 'no repeat');
+  });
+  test('planner writes no usable plan twice: stops and wakes', async () => {
+    const h = harness();
+    reported(h);
+    await launchLoop(h);
+    await finish(h);
+    assert.equal(h.store.workers.filter((w) => w.purpose === 'plan').length, 2);
+    assert.match(h.orca.launched[1]!.prompt!, /was not written/);
+    await finish(h);
+    assert.ok(heads(h).includes('Check loop stopped: no usable plan'));
+    assert.equal(h.wakes.length, 1);
+  });
+  test('requireLoop refuses a plain implementation launch; loop is refused on other purposes', async () => {
+    const h = harness({ requireLoop: true });
+    reported(h);
+    const plain = await h.svc.ops.launch({ task: 'ALR-123', worktree: WORKTREE, brief: 'b', data: 'code', verify: 'v' }, RUN);
+    assert.match(plain.error!, /need loop/);
+    const rev = await h.svc.ops.launch({ task: 'ALR-123', worktree: WORKTREE, brief: 'b', data: 'code', verify: 'v', purpose: 'review', reviews: 'ALR-123', loop: { checks: 'x' } }, RUN);
+    assert.match(rev.error!, /only for purpose "implement"/);
+  });
+  test('a lost loop step (restart while checking) is run again after the stale time', async () => {
+    const h = harness();
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    reported(h);
+    await launchLoop(h);
+    const w = h.store.workers[0]!;
+    const spec = JSON.parse(w.loop!);
+    w.loop = JSON.stringify({ ...spec, state: 'checking', checkingAt: h.clock.t - 46 * 60_000 });
+    h.loop.results = [RED];
+    await h.svc.poll();
+    await h.svc.ops.loopsIdle();
+    assert.equal(h.loop.runs.length, 1);
+    assert.equal(h.store.workers.filter((x) => x.purpose === 'implement').length, 2);
+  });
+});
+
+describe('check loop (0.19.0): plan review', () => {
+  test('a hand-written plan without the review section is reviewed before any code', async () => {
+    const h = harness();
+    h.loop.files.set(PLAN, RAW_PLAN);
+    reported(h);
+    assert.equal((await launchLoop(h)).error, undefined);
+    assert.equal(h.store.workers[0]!.purpose, 'review');
+    assert.match(h.orca.launched[0]!.prompt!, /Plan review only/);
+    assert.match(h.comments.at(-1)!.body, /plan review/);
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    await finish(h);
+    assert.equal(h.store.workers[1]!.purpose, 'implement');
+  });
+  test('a reviewed plan with no open items left stops the loop', async () => {
+    const h = harness();
+    h.loop.files.set(PLAN, RAW_PLAN);
+    reported(h);
+    await launchLoop(h);
+    h.loop.files.set(PLAN, DONE_PLAN);
+    await finish(h);
+    assert.ok(heads(h).includes('Check loop stopped: the reviewed plan has no open items'), heads(h).join(' | '));
+    assert.equal(h.wakes.length, 1);
+  });
+});

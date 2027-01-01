@@ -1,4 +1,5 @@
 import { DEFAULTS, type Settings } from '../src/config.ts';
+import type { ChecksResult } from '../src/loop.ts';
 import type { Progress } from '../src/detect.ts';
 import type { OrcaAgent } from '../src/orca.ts';
 import { OrcaService, type Deps, type IssueInfo, type RunCtx } from '../src/service.ts';
@@ -134,6 +135,8 @@ export interface Harness {
   orca: { worktrees: OrcaWorktree[]; terminals: TerminalRow[]; launched: Record<string, string>[]; closed: string[]; removed: string[]; sent: Record<string, unknown>[]; created: Record<string, string>[]; readText: string | Error;
     /** Rendered terminal screens by handle (missing = empty screen). */ screens: Record<string, string[] | Error> };
   git: { dirty: Set<string>; merged: Map<string, boolean>; error: Set<string>; gone: Set<string> }; logs: { level: string; m: string }[]; settings: Settings;
+  /** Check loop fakes: results handed out in order (last one repeats), the commands run, plan files by absolute path. */
+  loop: { results: ChecksResult[]; runs: { cmd: string; cwd: string }[]; files: Map<string, string>; excluded: string[] };
 }
 
 export function harness(over: Partial<Settings> = {}): Harness {
@@ -156,6 +159,7 @@ export function harness(over: Partial<Settings> = {}): Harness {
   const orca: Harness['orca'] = { worktrees: [REPO_WT], terminals: [{ handle: 'term_1', tabId: 'tab', leafId: 'leaf', worktreePath: WORKTREE }], launched: [], closed: [], removed: [], sent: [], created: [], readText: 'Result: done.', screens: {} };
   const git: Harness['git'] = { dirty: new Set(), merged: new Map(), error: new Set(), gone: new Set() };
   const cliCalls = { n: 0 };
+  const loop: Harness['loop'] = { results: [{ ok: true, code: 0, output: 'ok', timedOut: false }], runs: [], files: new Map(), excluded: [] };
   const logs: Harness['logs'] = [];
   // The untracked sweep is off unless a test turns it on, so fakes that keep listing closed sessions stay quiet.
   const settings = { ...DEFAULTS, autoCloseUntrackedSessions: false, ...over };
@@ -212,10 +216,12 @@ export function harness(over: Partial<Settings> = {}): Harness {
       };
       return g;
     },
+    checks: async (cmd, cwd) => { loop.runs.push({ cmd, cwd }); return loop.results.length > 1 ? loop.results.shift()! : loop.results[0]!; },
+    files: { read: async (p) => loop.files.get(p) ?? null, exclude: async (wt) => { loop.excluded.push(wt); } },
     sleep: async (ms) => { clock.t += ms; },
     now: () => clock.t,
     uuid: () => `eeeeeeee-0000-4000-8000-${String(++u).padStart(12, '0')}`,
     log: { info: (m) => logs.push({ level: 'info', m }), warn: (m) => logs.push({ level: 'warn', m }), error: (m) => logs.push({ level: 'error', m }) },
   };
-  return { svc: new OrcaService(deps), store, clock, agents, issues, comments, wakes, gets, privateIssues, goneAgents, fail, cliCalls, logs, settings, orca, git };
+  return { svc: new OrcaService(deps), store, clock, agents, issues, comments, wakes, gets, privateIssues, goneAgents, fail, cliCalls, logs, settings, orca, git, loop };
 }

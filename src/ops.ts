@@ -12,6 +12,7 @@ import type { OrcaService, RunCtx, ToolOut, IssueInfo } from './service.ts';
 import type { WorkerRow, WorktreeRow } from './store.ts';
 import { Board, MAX_WAKES, WAIT_MS, queueAhead, queuedText, waitingByRole } from './waitlist.ts';
 import { age } from './service.ts';
+import { LOOP_STALE_MS, PLAN_DIR, PLAN_ROUNDS, checksLine, loopSection, planReviewBrief, planReviewed, nextRoundBrief, parseLoop, planBrief, planItems, readLoop, realChecks, realFiles, tail, type ChecksResult, type LoopSpec } from './loop.ts';
 
 const CLOSED = new Set(['done', 'cancelled']);
 const HOUR = 3_600_000;
@@ -34,13 +35,22 @@ const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 const err = (e: unknown) => String(e instanceof Error ? e.message : e).slice(0, 250);
 const isAbs = (p: string) => p.startsWith('/');
 const utc = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+const excerptCmd = (c: string) => (c.length > 200 ? `${c.slice(0, 200)}…` : c);
+
+/** State an internal (loop) launch carries: the loop spec of the new worker and the auto-review request to pass on. */
+export interface LoopLaunch { loop: LoopSpec; autoReview: string | null }
 
 export class Ops {
   readonly svc: OrcaService;
   private launchChain: Promise<unknown> = Promise.resolve();
   private cleaning = false;
+  /** Running check-loop jobs by worker id (0.19.0). */
+  private loopJobs = new Map<string, Promise<void>>();
   constructor(svc: OrcaService) { this.svc = svc; }
   private get d() { return this.svc.d; }
+  private get files() { return this.d.files ?? realFiles; }
+  /** Resolves when every running check-loop job has ended (tests). */
+  async loopsIdle(): Promise<void> { while (this.loopJobs.size) await Promise.all([...this.loopJobs.values()]); }
 
   // ---- shared helpers ----------------------------------------------------------------------------------------------
 
@@ -133,14 +143,153 @@ export class Ops {
     return { launched: true, text: out.content ?? 'review launched' };
   }
 
-  async launch(params: unknown, run: RunCtx): Promise<ToolOut> {
+  // ---- check loop (0.19.0) ---------------------------------------------------------------------------------------
+
+  /**
+   * Called when a watch fired with a finished worker. If that worker carries a check loop, claims it and starts the loop step in
+   * the background (checks can take minutes; the poll tick must not wait) and returns true: the caller then neither chains the
+   * review nor wakes anyone, the loop does that when it ends. Returns false when there is no loop to continue.
+   */
+  async loopAfterFinish(watchId: string, companyId: string): Promise<boolean> {
+    const rows = (await this.d.store.listWorkers(companyId)).filter((x) => x.watchId === watchId && x.loop);
+    const w = rows[rows.length - 1];
+    const l = w ? readLoop(w.loop) : null;
+    if (!w || !l || l.state !== 'pending') return false;
+    await this.d.store.updateWorker(w.id, { loop: JSON.stringify({ ...l, state: 'checking', checkingAt: this.d.now() }) });
+    this.startLoopJob(w.id);
+    return true;
+  }
+
+  /** Re-runs loop steps whose job was lost (plugin restart while checking). */
+  async resumeLoops(): Promise<void> {
+    const now = this.d.now();
+    for (const w of await this.d.store.listWorkers(undefined)) {
+      if (!w.loop || this.loopJobs.has(w.id)) continue;
+      const l = readLoop(w.loop);
+      if (l?.state === 'checking' && (l.checkingAt ?? 0) < now - LOOP_STALE_MS) {
+        await this.d.store.updateWorker(w.id, { loop: JSON.stringify({ ...l, checkingAt: now }) });
+        this.d.log.info('check loop step resumed', { task: w.issueIdentifier, workerId: w.id });
+        this.startLoopJob(w.id);
+      }
+    }
+  }
+
+  private startLoopJob(workerId: string): void {
+    const job = this.loopStep(workerId)
+      .catch((e) => this.d.log.warn('check loop step failed; it is retried after the stale time', { workerId, error: err(e) }))
+      .finally(() => this.loopJobs.delete(workerId));
+    this.loopJobs.set(workerId, job);
+  }
+
+  private async loopStep(workerId: string): Promise<void> {
+    const w = (await this.d.store.listWorkers(undefined)).find((x) => x.id === workerId);
+    const l = w ? readLoop(w.loop) : null;
+    if (!w || !l || l.state !== 'checking' || !w.worktree) return;
+    const target = await this.svc.rowIssue(w);
+    const done = async () => this.d.store.updateWorker(w.id, { loop: JSON.stringify({ ...l, state: 'done' }) });
+    if (!target || CLOSED.has(target.issue.status)) { await done(); return; }
+    const say = async (body: string) => {
+      try { await this.d.issues.comment(target.issue.id, body, w.companyId, target.acting); }
+      catch (e) { this.d.log.warn('check loop comment failed', { task: w.issueIdentifier, error: err(e) }); }
+    };
+    const wake = async (why: string) => {
+      try { await this.d.issues.wake(target.issue.id, w.companyId, { reason: 'orca_loop_ended', idempotencyKey: `orca-loop:${w.id}:${why}`, ...target.acting }); }
+      catch (e) { this.d.log.warn('check loop wake failed', { task: w.issueIdentifier, error: err(e) }); }
+    };
+    const head = (t: string) => `**${t}** (automated Orca bridge, ${utc(this.d.now())} UTC)`;
+    const run: RunCtx = { companyId: w.companyId, agentId: w.agentId, runId: '' };
+    const data = w.dataClass === 'sensitive' ? 'sensitive' : 'code';
+    const verify = (w.watchId ? (await this.d.store.get(w.companyId, w.watchId))?.verify : null) ?? 'The check loop result: plan complete, checks green, then the independent review.';
+    // Launches the next worker of the loop. The old worker's auto-review request moves to the new one.
+    const next = async (purpose: 'plan' | 'review' | 'implement', brief: string, spec: LoopSpec, reviews?: string): Promise<string | null> => {
+      const out = await this.launch({ task: w.issueIdentifier, worktree: w.worktree, brief, verify, data, purpose, ...(reviews ? { reviews } : {}) }, run, { loop: { ...spec, state: 'pending', checkingAt: null }, autoReview: w.autoReview });
+      if (out.error) return out.error;
+      await this.d.store.updateWorker(w.id, { autoReview: null });
+      return null;
+    };
+    const stop = async (title: string, lines: string[]) => {
+      await done();
+      await say([head(title), ...lines, `The plan and all commits are in \`${w.worktree}\`. To continue the loop, launch again with the same \`loop\` (the plan file is reused, so the planning phase is skipped).`].join('\n'));
+      await wake(title);
+    };
+    const planText = await this.files.read(`${w.worktree}/${l.plan}`);
+    const items = planItems(planText);
+
+    const startBuild = async (title: string) => {
+      const spec: LoopSpec = { ...l, phase: 'build', round: 1 };
+      await say([head(title), `- \`${l.plan}\`: ${items.open} open item${items.open === 1 ? '' : 's'}. Launching implementation round 1 of ${l.maxRounds}.`].join('\n'));
+      const e = await next('implement', `${l.brief}\n\n${loopSection(spec)}`, spec);
+      await done();
+      if (e) { await say(`${head('Check loop could not launch implementation round 1')}\n- ${e}\nLaunch it yourself with the same \`loop\`; the plan is kept.`); await wake('launch-build'); }
+    };
+    if (l.phase === 'planReview') {
+      if (items.open > 0) { await startBuild(planReviewed(planText) ? 'Plan reviewed' : 'Plan review finished without its section'); return; }
+      await stop('Check loop stopped: the reviewed plan has no open items', [`- \`${l.plan}\` ${planText === null ? 'is gone' : 'has no unchecked "- [ ]" items'} after the plan review.`]);
+      return;
+    }
+    if (l.phase === 'plan') {
+      if (items.open > 0) {
+        // One model writes the plan, another (other model and provider: the review independence rules) checks and fixes it.
+        const spec: LoopSpec = { ...l, phase: 'planReview' };
+        await say([head('Plan written'), `- \`${l.plan}\`: ${items.open} open item${items.open === 1 ? '' : 's'}. Launching the independent plan review.`].join('\n'));
+        const e = await next('review', planReviewBrief(spec), spec, w.id);
+        await done();
+        if (e) { await say(`${head('Check loop could not launch the plan review')}\n- ${e}\nLaunch again with the same \`loop\` when a review lane is free; the plan is kept and gets reviewed then.`); await wake('launch-plan-review'); }
+        return;
+      }
+      const problem = planText === null ? `The plan file \`${l.plan}\` was not written.` : `The plan file \`${l.plan}\` has no unchecked "- [ ]" items.`;
+      if (l.planRound < PLAN_ROUNDS) {
+        const spec: LoopSpec = { ...l, planRound: l.planRound + 1 };
+        const e = await next('plan', planBrief(spec, problem), spec);
+        await done();
+        if (e) { await say(`${head('Check loop could not relaunch the planner')}\n- ${problem}\n- ${e}`); await wake('launch-plan'); }
+        return;
+      }
+      await stop('Check loop stopped: no usable plan', [`- ${problem} (after ${PLAN_ROUNDS} planning attempts).`, `Write the plan yourself (or narrow the brief) and launch again.`]);
+      return;
+    }
+
+    let r: ChecksResult;
+    const ms = l.timeoutMinutes * 60_000;
+    try { r = await (this.d.checks ?? realChecks)(l.checks, w.worktree, ms); }
+    catch (e) { r = { ok: false, code: null, output: err(e), timedOut: false }; }
+    const line = checksLine(l, r);
+    if (r.ok && items.open === 0) {
+      await done();
+      await say([head('Check loop finished'), `- ${line}; plan complete (${items.total} item${items.total === 1 ? '' : 's'}).`].join('\n'));
+      let chained: { launched: boolean; text: string } | null = null;
+      if (w.watchId) {
+        try { chained = await this.chainReview(w.watchId, w.companyId); }
+        catch (e) { chained = { launched: false, text: err(e) }; }
+      }
+      if (chained?.launched) return;
+      if (chained) await say(`**Auto-review did not start** (automated Orca bridge): ${chained.text}\nLaunch the review yourself with \`orca_worker_launch\` (purpose review).`);
+      await wake('green');
+      return;
+    }
+    const why = !r.ok ? line : `checks pass but ${items.open} plan item${items.open === 1 ? ' is' : 's are'} still open in round ${l.round} of ${l.maxRounds}`;
+    if (l.round < l.maxRounds) {
+      const spec: LoopSpec = { ...l, round: l.round + 1 };
+      const brief = r.ok
+        ? `${l.brief}\n\n## Where the previous round stopped\nThe checks pass, but ${items.open} plan item(s) are still unchecked. Continue with the next unchecked item.\n\n${loopSection(spec)}`
+        : nextRoundBrief(l, r);
+      await say([head(`Check loop: round ${l.round} not done`), `- ${why}. Launching round ${spec.round} of ${l.maxRounds} with the output.`, !r.ok ? ['```', tail(r.output, 1500), '```'].join('\n') : null].filter(Boolean).join('\n'));
+      const e = await next('implement', brief, spec);
+      await done();
+      if (e) { await say(`${head(`Check loop could not launch round ${spec.round}`)}\n- ${e}\nLaunch it yourself with the same \`loop\`; the plan and commits are kept.`); await wake(`launch-${spec.round}`); }
+      return;
+    }
+    await stop(`Check loop stopped after ${l.maxRounds} rounds`, [`- ${why}. Not sent to review.`, !r.ok ? ['```', tail(r.output, 3000), '```'].join('\n') : `- Open items remain in \`${l.plan}\`.`]);
+  }
+
+  async launch(params: unknown, run: RunCtx, internal?: LoopLaunch): Promise<ToolOut> {
     // One launch at a time, so two concurrent calls cannot both pass the lane cap.
-    const next = this.launchChain.then(() => this.doLaunch(params, run), () => this.doLaunch(params, run));
+    const next = this.launchChain.then(() => this.doLaunch(params, run, internal), () => this.doLaunch(params, run, internal));
     this.launchChain = next.catch(() => undefined);
     return next;
   }
 
-  private async doLaunch(params: unknown, run: RunCtx): Promise<ToolOut> {
+  private async doLaunch(params: unknown, run: RunCtx, internal?: LoopLaunch): Promise<ToolOut> {
     const p = (params ?? {}) as Record<string, unknown>;
     let agent = str(p.agent), model = str(p.model);
     const brief = str(p.brief), data = str(p.data), verify = str(p.verify), wt = str(p.worktree);
@@ -151,7 +300,7 @@ export class Ops {
     const t = await this.ownTask(str(p.task), run, 'launch workers for it');
     if ('error' in t) return fail(t.error);
     const s = await this.d.settings(run.companyId);
-    const purpose = str(p.purpose) || 'implement';
+    let purpose = str(p.purpose) || 'implement';
     if (data !== 'code' && data !== 'sensitive') return fail('data must be "code" or "sensitive". Use "sensitive" for anything touching statements, personal data, PII or secrets.');
     if (!PURPOSES.includes(purpose as Role)) return fail(`purpose must be one of ${PURPOSES.join(', ')}.`);
     // autoReview: a review the plugin launches by itself when this implementation worker finishes (0.14.0).
@@ -163,12 +312,38 @@ export class Ops {
       if (!arBrief || !arVerify) return fail('autoReview needs brief (the reviewer\'s full brief) and verify (what to check when the review finishes).');
       autoReview = JSON.stringify({ brief: arBrief.slice(0, 20000), verify: arVerify.slice(0, 2000) });
     }
+    // Check loop (0.19.0): plan phase, then implementation rounds until the checks pass. Internal launches carry their own state.
+    let loop: LoopSpec | null = internal?.loop ?? null;
+    if (internal) autoReview = internal.autoReview;
+    else if (p.loop !== undefined && p.loop !== null) {
+      if (purpose !== 'implement') return fail('loop is only for purpose "implement": plan first, then implementation rounds until the checks pass.');
+      const l = parseLoop(p.loop, brief, t.issue.identifier);
+      if ('error' in l) return fail(l.error);
+      loop = l;
+    } else if (purpose === 'implement' && s.requireLoop) {
+      return fail('Implementation launches need loop: {checks: "<command that must pass in the worktree>"}. The plugin has a planning worker write the micro-task plan first, then runs implementation rounds until the checks pass; the brief is the specification. See the orca_worker_launch description.');
+    }
     if (!auto) { const c = checkLaunch(s, agent, model, data, purpose); if (!c.ok) return fail(c.error); }
     const cli = this.d.cli(s);
     let agents: OrcaAgent[], trees;
     try { agents = await cli.list(); trees = await cli.worktrees(); } catch (e) { return fail(`The Orca CLI failed, nothing was launched: ${err(e)}`); }
     const tree = trees.find((x) => x.path === wt) ?? (() => { const m = trees.filter((x) => x.displayName === wt); return m.length === 1 ? m[0] : undefined; })();
     if (!tree) return fail(`Worktree "${wt}" is not an Orca worktree. Create one with orca_worktree_create, or pass the exact path.`);
+    let fullBrief = brief;
+    let reviewsRef = str(p.reviews);
+    if (loop && !internal) {
+      // A plan file that already has items (the Tech Lead wrote it, or an earlier loop) skips the planning phase; it is still
+      // reviewed by another model unless it already carries the plan review section.
+      const text = await this.files.read(`${tree.path}/${loop.plan}`);
+      const items = planItems(text);
+      if (items.total > 0 && planReviewed(text)) { fullBrief = `${brief}\n\n${loopSection(loop)}`; }
+      else if (items.total > 0) { loop = { ...loop, phase: 'planReview' }; purpose = 'review'; reviewsRef = t.issue.identifier; fullBrief = planReviewBrief(loop); }
+      else { loop = { ...loop, phase: 'plan' }; purpose = 'plan'; fullBrief = planBrief(loop); }
+    } else if (internal && loop?.phase === 'planReview') fullBrief = brief;
+    if (loop) {
+      try { await this.files.exclude(tree.path, PLAN_DIR); }
+      catch (e) { this.d.log.warn('could not exclude the plan folder from git', { worktree: tree.path, error: err(e) }); }
+    }
 
     // Room: lanes (role lanes or maxConcurrent) and today's launches per provider and role. Launches are serialised, so this holds until the insert.
     const role = purpose as Role;
@@ -187,7 +362,7 @@ export class Ops {
     let independence = '';
     let judged: Judged = { kind: 'none' };
     const judging = purpose !== 'implement' && purpose !== 'plan';
-    const found = judging ? await this.implementers(s, run.companyId, role, str(p.reviews), t.issue, tree.path) : null;
+    const found = judging ? await this.implementers(s, run.companyId, role, reviewsRef, t.issue, tree.path) : null;
     if (found && 'error' in found) return fail(found.error);
     if (found) judged = found.unknownModel ? { kind: 'unknown' } : { kind: 'implementers', implementers: found.implementers };
     const pctx: PickCtx = { s, role, data, judged, occ, open, agents, now, counts, today, limited: limitedList(p.limited) };
@@ -196,7 +371,7 @@ export class Ops {
     // An explicit request refused for room waits only when nothing else that fits has room now (else the refusal names what does).
     const waitFor = async (error: string): Promise<ToolOut> => {
       if (!auto && autoPick(pctx).ok) return fail(error);
-      return fail(error + await this.enqueue(t.issue, run, role, data, judged, str(p.reviews), pctx.limited ?? [], auto ? null : { agent, model }));
+      return fail(error + await this.enqueue(t.issue, run, role, data, judged, reviewsRef, pctx.limited ?? [], auto ? null : { agent, model }));
     };
 
     let picked: number | null = null;
@@ -256,10 +431,10 @@ export class Ops {
     if (busy) return fail(`A worker (${busy.orcaSessionId}) is still working in ${tree.path}. Wait for it, or use another worktree.`);
 
     const repoName = await this.repoName(cli, tree);
-    const full = needsNoSensitiveLine(s, agent, model) ? `${brief}\n\n${NO_SENSITIVE_LINE}` : brief;
+    const full = needsNoSensitiveLine(s, agent, model) ? `${fullBrief}\n\n${NO_SENSITIVE_LINE}` : fullBrief;
     const w = blankWorker({ id: this.d.uuid(), companyId: run.companyId, issueId: t.issue.id, issueIdentifier: t.issue.identifier, agentId: run.agentId, runId: run.runId || null, source: 'launched',
       agentKind: agent, model, rule: ruleKey(rule), dataClass: data, worktree: tree.path, repo: repoName, launchedAt: now,
-      purpose, provider: rule.provider, reviewsWorkerId: reviewed?.id ?? null, lane, autoReview,
+      purpose, provider: rule.provider, reviewsWorkerId: reviewed?.id ?? null, lane, autoReview, loop: loop ? JSON.stringify(loop) : null,
       // The task whose work this worker judges, when it is another task: its assignee is woken when this task is done (handoff.ts).
       reviewsIssueId: found?.judgedIssueId && found.judgedIssueId !== t.issue.id ? found.judgedIssueId : null });
     await this.d.store.insertWorker(w);
@@ -294,8 +469,13 @@ export class Ops {
       `- Worktree: \`${tree.path}\``,
       purpose !== 'implement' && purpose !== 'plan' ? `- Independence: ${independence}` : null,
       `- To verify: ${verify}`,
-      autoReview ? `- Auto-review: when it finishes with a result, the plugin launches the independent review itself; you are woken when the review finishes (or at once if the review cannot start).` : null,
-      `You will be woken when it finishes (watch ${reg.id}).`,
+      loop ? (loop.phase === 'plan'
+        ? `- Check loop: **planning phase** (attempt ${loop.planRound} of ${PLAN_ROUNDS}); the planner writes \`${loop.plan}\`, another model reviews it, then the plugin launches implementation round 1. Checks: \`${excerptCmd(loop.checks)}\``
+        : loop.phase === 'planReview'
+        ? `- Check loop: **plan review** of \`${loop.plan}\` by a model and provider other than the planner's; then implementation round 1.`
+        : `- Check loop: **implementation round ${loop.round} of ${loop.maxRounds}** from \`${loop.plan}\`; after it the plugin runs \`${excerptCmd(loop.checks)}\` and continues until it passes and the plan is done.`) : null,
+      autoReview ? `- Auto-review: ${loop ? 'when the checks pass and the plan is done' : 'when it finishes with a result'}, the plugin launches the independent review itself; you are woken when the review finishes (or at once if the review cannot start).` : null,
+      loop ? `You will be woken when the loop ends (or if it cannot continue).` : `You will be woken when it finishes (watch ${reg.id}).`,
     ].filter(Boolean).join('\n'));
     this.d.log.info('worker launched', { task: t.issue.identifier, agent, model, worktree: tree.path, handle: launched.handle, session });
     return {
@@ -867,7 +1047,7 @@ export function supersededBy(w: WorkerRow, all: WorkerRow[]): WorkerRow | null {
 }
 
 export function blankWorker(o: Partial<WorkerRow> & Pick<WorkerRow, 'id' | 'companyId' | 'issueId' | 'issueIdentifier' | 'agentId' | 'source' | 'launchedAt'>): WorkerRow {
-  return { runId: null, agentKind: null, model: null, rule: null, dataClass: null, purpose: null, provider: null, reviewsWorkerId: null, reviewsIssueId: null, handoffAt: null, lane: null, autoReview: null, worktree: null, repo: null, terminalHandle: null, sessionId: null, watchId: null,
+  return { runId: null, agentKind: null, model: null, rule: null, dataClass: null, purpose: null, provider: null, reviewsWorkerId: null, reviewsIssueId: null, handoffAt: null, lane: null, autoReview: null, loop: null, worktree: null, repo: null, terminalHandle: null, sessionId: null, watchId: null,
     collectedAt: null, firedAt: null, missCount: 0, closingAt: null, closedAt: null, closeReason: null, ...o };
 }
 

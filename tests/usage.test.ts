@@ -16,7 +16,7 @@ const T = Date.parse('2026-12-31T10:00:00Z');
 const ID = (n: number) => `eeeeeeee-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const w = (n: number, over: Partial<WorkerRow> = {}): WorkerRow => ({
   id: ID(n), companyId: COMPANY, issueId: ISSUE, issueIdentifier: 'ALR-123', agentId: AGENT, runId: null, source: 'launched', agentKind: 'claude', model: 'claude-sonnet-5-6', rule: null, dataClass: 'code',
-  purpose: 'implement', provider: null, reviewsWorkerId: null, reviewsIssueId: null, handoffAt: null, lane: 1, autoReview: null, worktree: WORKTREE, repo: null, terminalHandle: null, sessionId: null, watchId: null,
+  purpose: 'implement', provider: null, reviewsWorkerId: null, reviewsIssueId: null, handoffAt: null, lane: 1, autoReview: null, loop: null, worktree: WORKTREE, repo: null, terminalHandle: null, sessionId: null, watchId: null,
   launchedAt: T, collectedAt: null, firedAt: null, missCount: 0, closingAt: null, closedAt: null, closeReason: null, ...over,
 });
 const at = (s: number) => new Date(T + s * 1000).toISOString();

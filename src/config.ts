@@ -79,6 +79,8 @@ export interface Settings {
   claudeReading: { percent: number; at: number; resetsAt: number | null } | null;
   /** Bounds for the CEO capacity tools (0.13.0). The board edits them in the plugin settings. */
   capacity: CapacitySettings;
+  /** 0.19.0: implementation launches must carry a check loop (plan phase, then build rounds until the checks pass). */
+  requireLoop: boolean;
 }
 /** Bounds the CEO capacity tools (orca_lanes_adjust, agent_runs_adjust) must stay inside. */
 export interface CapacitySettings {
@@ -171,6 +173,7 @@ export const DEFAULTS: Settings = {
   limitsFilePath: '',
   claudeReading: null,
   capacity: CAPACITY_DEFAULTS,
+  requireLoop: false,
 };
 
 // ---- parsing ----------------------------------------------------------------------------------------------------
@@ -311,6 +314,7 @@ export function parseSettings(raw: unknown): Settings {
     limitsFilePath: text(r.limitsFilePath, ''),
     claudeReading: parseReading(r.claudeReading),
     capacity: parseCapacity(r),
+    requireLoop: bool(r.requireLoop, DEFAULTS.requireLoop),
   };
 }
 

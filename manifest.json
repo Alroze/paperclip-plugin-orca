@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.18.0",
+  "version": "0.19.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -175,7 +175,7 @@
     {
       "name": "orca_worker_launch",
       "displayName": "Launch an Orca worker",
-      "description": "Launch a worker in a worktree for your task, register its watch and record it on the task. Normally leave agent and model out: the plugin picks the first free lane of the purpose that passes every rule (role, data rule, independence, daily limit, backup lanes) and says which lane it took; a refusal lists each lane tried and why it did not fit. When every lane that may take the work is busy (or the daily limit is used up) the refusal says it is queued: the plugin wakes you on the task when a lane frees, so don't poll or retry before then. Giving agent and model launches exactly that model, under the same rules. Only the task's assignee. For implementation, pass autoReview so the review starts automatically when the worker finishes. Then set your 4-hour backstop monitor and end the run.",
+      "description": "Launch a worker in a worktree for your task, register its watch and record it on the task. Normally leave agent and model out: the plugin picks the first free lane of the purpose that passes every rule (role, data rule, independence, daily limit, backup lanes) and says which lane it took; a refusal lists each lane tried and why it did not fit. When every lane that may take the work is busy (or the daily limit is used up) the refusal says it is queued: the plugin wakes you on the task when a lane frees, so don't poll or retry before then. Giving agent and model launches exactly that model, under the same rules. Only the task's assignee. For implementation, pass autoReview so the review starts automatically when the worker finishes. Then set your 4-hour backstop monitor and end the run. For implementation, pass loop too: the plugin first has a planning worker write a micro-task plan (unless the plan file already has open items), then launches implementation rounds that work through it; after each round it runs loop.checks in the worktree and starts a fresh round with the failing output until the checks pass and the plan is complete (at most loop.maxRounds). Only then the auto-review starts. You are woken once, at the end.",
       "parametersSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -264,6 +264,36 @@
               }
             },
             "description": "Implementation only. The plugin launches this independent review by itself when the worker finishes with a result (lane, independence and daily limits as usual, data class of this launch). You are woken when the review finishes, not before; if it cannot start, you are woken at once with the reason."
+          },
+          "loop": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "checks"
+            ],
+            "properties": {
+              "checks": {
+                "type": "string",
+                "description": "Shell command run in the worktree after each round; exit 0 = pass. Keep it focused and fast: the tests of this change, type check and lint (for example: pnpm vitest run path/to/x.test.ts && pnpm run check)."
+              },
+              "maxRounds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 6,
+                "description": "Implementation rounds at most (default 4)."
+              },
+              "timeoutMinutes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 30,
+                "description": "Time limit for one run of checks (default 15)."
+              },
+              "plan": {
+                "type": "string",
+                "description": "Plan file inside the worktree (default .orca-plan/<task>.md, never committed). If it already has unchecked '- [ ]' items (for example written by the Tech Lead), the planning phase is skipped."
+              }
+            },
+            "description": "Implementation only. Plan first, then build until green (see the tool description). The brief is the specification: what to build, constraints, files in scope, acceptance criteria."
           }
         }
       }
@@ -985,6 +1015,11 @@
         "minimum": 1,
         "maximum": 20,
         "default": 3
+      },
+      "requireLoop": {
+        "type": "boolean",
+        "title": "Implementation launches must use the check loop (plan phase first, then rounds until the checks pass)",
+        "default": false
       }
     }
   },

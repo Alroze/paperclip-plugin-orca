@@ -1,5 +1,6 @@
 // The three tools and the poll job. All Paperclip, Orca and clock access comes in through Deps so tests can fake it.
 import { evaluate, type Decision, type Outcome } from './detect.ts';
+import type { ChecksRun, LoopFiles } from './loop.ts';
 import type { Settings } from './config.ts';
 import type { OrcaCli } from './cli.ts';
 import type { Git } from './git.ts';
@@ -36,6 +37,9 @@ export interface Deps {
   /** Builds the Orca CLI from the current settings (path, HOME). */
   cli(s: Settings): OrcaCli;
   git(s: Settings): Git;
+  /** Check loop (0.19.0): runs a check command in a worktree, and reads plan files. Absent: the real ones. */
+  checks?: ChecksRun;
+  files?: LoopFiles;
   now(): number;
   sleep(ms: number): Promise<void>;
   uuid(): string;
@@ -174,6 +178,8 @@ export class OrcaService {
     this.polling = true;
     try {
       // Verdict hand-off (handoff.ts): needs no Orca CLI, so it runs even when nothing else is tracked.
+      try { await this.ops.resumeLoops(); }
+      catch (e) { this.d.log.warn('check loop resume failed; retried next tick', { error: String(e instanceof Error ? e.message : e).slice(0, 200) }); }
       try { await pollHandoffs(this); }
       catch (e) { this.d.log.warn('verdict hand-off check failed; retried next tick', { error: String(e instanceof Error ? e.message : e).slice(0, 200) }); }
       const watches = await this.d.store.listActive();
@@ -258,6 +264,9 @@ export class OrcaService {
     // Auto-review (0.14.0): a finished implementation that asked for it gets its review launched now. The assignee is woken
     // when that review finishes, not now, which saves a run that would only launch it. If the review cannot start, say why and wake.
     if (decision.outcome === 'finished') {
+      // Check loop (0.19.0): the loop decides what comes next (next round, review, or waking the assignee).
+      try { if (await this.ops.loopAfterFinish(w.id, w.companyId)) { this.d.log.info('watch fired: check loop continues', { watchId: w.id, task: w.issueIdentifier }); return true; } }
+      catch (e) { this.d.log.warn('check loop could not start; falling back to the normal hand-off', { watchId: w.id, error: String(e instanceof Error ? e.message : e).slice(0, 200) }); }
       let chained: { launched: boolean; text: string } | null = null;
       try { chained = await this.ops.chainReview(w.id, w.companyId); }
       catch (e) { chained = { launched: false, text: String(e instanceof Error ? e.message : e).slice(0, 300) }; }

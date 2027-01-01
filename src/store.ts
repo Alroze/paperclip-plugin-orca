@@ -112,11 +112,13 @@ export interface WorkerRow {
   lane: number | null;
   /** Implementation only: JSON {brief, verify} of a review to launch when it finishes; null = none or already chained (0.14.0). */
   autoReview: string | null;
+  /** JSON LoopSpec (loop.ts) of a worker launched with a check loop; null = none (0.19.0). */
+  loop: string | null;
   worktree: string | null; repo: string | null; terminalHandle: string | null; sessionId: string | null; watchId: string | null;
   launchedAt: number; collectedAt: number | null; firedAt: number | null; missCount: number;
   closingAt: number | null; closedAt: number | null; closeReason: string | null;
 }
-export type WorkerPatch = Partial<Pick<WorkerRow, 'worktree' | 'repo' | 'terminalHandle' | 'sessionId' | 'watchId' | 'launchedAt' | 'collectedAt' | 'firedAt' | 'missCount' | 'closedAt' | 'closeReason' | 'agentId' | 'runId' | 'agentKind' | 'model' | 'repo' | 'handoffAt' | 'autoReview'>>;
+export type WorkerPatch = Partial<Pick<WorkerRow, 'worktree' | 'repo' | 'terminalHandle' | 'sessionId' | 'watchId' | 'launchedAt' | 'collectedAt' | 'firedAt' | 'missCount' | 'closedAt' | 'closeReason' | 'agentId' | 'runId' | 'agentKind' | 'model' | 'repo' | 'handoffAt' | 'autoReview' | 'loop'>>;
 
 export interface WorkerQuery {
   open?: boolean; issueId?: string; launchedSince?: number; activeSince?: number;
@@ -148,7 +150,7 @@ export function fromRow(r: Record<string, unknown>): WatchRow {
 const WORKER_COLS: Record<keyof WorkerPatch, string> = {
   worktree: 'worktree', repo: 'repo', terminalHandle: 'terminal_handle', sessionId: 'session_id', watchId: 'watch_id', launchedAt: 'launched_at',
   collectedAt: 'collected_at', firedAt: 'fired_at', missCount: 'miss_count', closedAt: 'closed_at', closeReason: 'close_reason', agentId: 'agent_id',
-  runId: 'run_id', agentKind: 'agent_kind', model: 'model', handoffAt: 'handoff_at', autoReview: 'auto_review',
+  runId: 'run_id', agentKind: 'agent_kind', model: 'model', handoffAt: 'handoff_at', autoReview: 'auto_review', loop: 'loop',
 };
 const TS_COLS = new Set(['launched_at', 'collected_at', 'fired_at', 'closed_at', 'handoff_at']);
 
@@ -160,7 +162,7 @@ export function workerFromRow(r: Record<string, unknown>): WorkerRow {
     lane: r.lane === null || r.lane === undefined ? null : Number(r.lane), worktree: t('worktree'), repo: t('repo'),
     terminalHandle: t('terminal_handle'), sessionId: t('session_id'), watchId: t('watch_id'), launchedAt: ms(r.launched_at) ?? 0, collectedAt: ms(r.collected_at), firedAt: ms(r.fired_at),
     missCount: Number(r.miss_count), closingAt: ms(r.closing_at), closedAt: ms(r.closed_at), closeReason: t('close_reason'),
-    handoffAt: ms(r.handoff_at), autoReview: t('auto_review'),
+    handoffAt: ms(r.handoff_at), autoReview: t('auto_review'), loop: t('loop'),
   };
 }
 export function worktreeFromRow(r: Record<string, unknown>): WorktreeRow {
@@ -255,9 +257,9 @@ export class PgStore implements Store {
   // ---- workers ----
   async insertWorker(w: WorkerRow): Promise<void> {
     await this.db.execute(
-      `INSERT INTO ${NS}.worker (id,company_id,issue_id,issue_identifier,agent_id,run_id,source,agent_kind,model,rule,data_class,worktree,repo,terminal_handle,session_id,watch_id,launched_at,miss_count,purpose,provider,reviews_worker_id,lane,reviews_issue_id,auto_review)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,0,$18,$19,$20,$21,$22,$23)`,
-      [w.id, w.companyId, w.issueId, w.issueIdentifier, w.agentId, w.runId, w.source, w.agentKind, w.model, w.rule, w.dataClass, w.worktree, w.repo, w.terminalHandle, w.sessionId, w.watchId, iso(w.launchedAt), w.purpose, w.provider, w.reviewsWorkerId, w.lane, w.reviewsIssueId, w.autoReview]);
+      `INSERT INTO ${NS}.worker (id,company_id,issue_id,issue_identifier,agent_id,run_id,source,agent_kind,model,rule,data_class,worktree,repo,terminal_handle,session_id,watch_id,launched_at,miss_count,purpose,provider,reviews_worker_id,lane,reviews_issue_id,auto_review,loop)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,0,$18,$19,$20,$21,$22,$23,$24)`,
+      [w.id, w.companyId, w.issueId, w.issueIdentifier, w.agentId, w.runId, w.source, w.agentKind, w.model, w.rule, w.dataClass, w.worktree, w.repo, w.terminalHandle, w.sessionId, w.watchId, iso(w.launchedAt), w.purpose, w.provider, w.reviewsWorkerId, w.lane, w.reviewsIssueId, w.autoReview, w.loop]);
   }
   async listWorkers(companyId: string | undefined, o: WorkerQuery = {}): Promise<WorkerRow[]> {
     const where: string[] = []; const params: unknown[] = [];
