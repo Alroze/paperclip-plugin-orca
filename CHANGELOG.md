@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.0
+
+- **Reserved lanes.** A lane entry can carry `only: ["ALR-123", ...]`: just those tasks may use it, for auto-pick and explicit launches alike, and every other task skips it (lane numbers stay the same). The lane waitlist applies the same rule. Used on 1 Jan for Claude implementation lanes reserved for the BYO-AI slices.
+
 ## 0.20.3
 
 - **A loop round that changes nothing stops instead of going to review.** The rule "green twice with the same unticked items goes to review" (0.19.3) now compares the worktree (HEAD plus uncommitted changes, plan folder excluded) with the previous round. If nothing changed, the loop stops with "Check loop stopped: no progress" and wakes the assignee. On 1 Jan an ALR-1558 fix loop went green twice without a single change, and its review only found that out after about an hour.

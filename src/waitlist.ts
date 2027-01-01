@@ -3,7 +3,7 @@
 // The wake decision is autoPick, the same check the launch makes. A woken waiter softly holds the lane it would take for
 // RESERVE_MS, so one free lane never wakes several waiters; after MAX_WAKES wakes without a launch the waiter gives up.
 import { ROLES, entryKey, type Role, type Settings } from './config.ts';
-import { launchesToday, occupancy, roleWord, utcDayStart } from './capacity.ts';
+import { launchesToday, occupancy, roleWord, utcDayStart, forTask } from './capacity.ts';
 import { autoPick, type PickCtx } from './pick.ts';
 import { blankWorker } from './ops.ts';
 import type { OrcaAgent } from './orca.ts';
@@ -60,7 +60,7 @@ export class Board {
     if (!isRole(w.purpose)) return null;
     const open = [...this.open, ...this.holds];
     return {
-      s: this.s, role: w.purpose, data: w.dataClass, judged: w.judged, occ: occupancy(this.s, open, this.agents, this.now), open, agents: this.agents, now: this.now,
+      s: this.s, role: w.purpose, data: w.dataClass, judged: w.judged, occ: forTask(occupancy(this.s, open, this.agents, this.now), w.issueIdentifier), open, agents: this.agents, now: this.now,
       counts: launchesToday(this.s, [...this.today, ...this.holds], this.now), limited: w.limited,
     };
   }

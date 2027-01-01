@@ -5,7 +5,7 @@ import type { Settings } from './config.ts';
 import { ROLES, entriesFor, guessProvider, providerOf, rolesOf, type Role, type Settings as Cfg } from './config.ts';
 import { allowedFor, checkLaunch, independenceCheck, needsNoSensitiveLine, NO_SENSITIVE_LINE, PURPOSES, ruleKey, unknownImplementerCheck, type Implementer, type Judged } from './policy.ts';
 import { autoPick, mainLaneAllowed, verdicts, type PickCtx } from './pick.ts';
-import { RESET_TEXT, dailyFull, dailyText, dailyUse, freeLane, inLane, isImpl, isRunning, launchesToday, makeRoom, occupancy, roleWord, utcDayStart, workerRole } from './capacity.ts';
+import { RESET_TEXT, dailyFull, dailyText, dailyUse, freeLane, inLane, isImpl, isRunning, launchesToday, makeRoom, occupancy, forTask, roleWord, utcDayStart, workerRole } from './capacity.ts';
 import { RELAUNCH_TEXT, classify, failureHead, isChrome, isFailedReason, type Failure } from './result.ts';
 import { worktreePath, type OrcaAgent } from './orca.ts';
 import type { OrcaService, RunCtx, ToolOut, IssueInfo } from './service.ts';
@@ -408,7 +408,7 @@ export class Ops {
     const open = board.openWithHolds();
     const today = board.todayWithHolds();
     const counts = launchesToday(s, today, now);
-    const occ = occupancy(s, open, agents, now);
+    const occ = forTask(occupancy(s, open, agents, now), t.issue.identifier);
     const room = makeRoom(s, role, open, agents, now, counts, occ);
 
     // Who did the work being judged. Plan workers (planning, architecture, investigation) write no change, so they judge nothing and are not judged.

@@ -73,7 +73,7 @@ export const dailyText = (s: Settings, u: DailyUse): string =>
 
 // ---- role lanes ---------------------------------------------------------------------------------------------------
 
-export interface LaneSlot { role: Role; /** Lane number within the role, from 1. */ n: number; /** `agent:model`. */ model: string; backup: boolean; worker: WorkerRow | null }
+export interface LaneSlot { role: Role; /** Lane number within the role, from 1. */ n: number; /** `agent:model`. */ model: string; backup: boolean; worker: WorkerRow | null; /** Reserved for these task identifiers. */ only?: string[] }
 export interface RoleOccupancy { slots: LaneSlot[]; /** Running workers of the role with no lane (lanes removed or changed since they started). */ overflow: WorkerRow[] }
 export type Occupancy = Record<Role, RoleOccupancy>;
 
@@ -85,7 +85,7 @@ export function occupancy(s: Settings, open: WorkerRow[], agents: OrcaAgent[], n
   if (!s.lanes) return null;
   const out = {} as Occupancy;
   for (const role of ROLES) {
-    const slots: LaneSlot[] = s.lanes[role].map((l, i) => ({ role, n: i + 1, model: l.model, backup: !!l.backup, worker: null }));
+    const slots: LaneSlot[] = s.lanes[role].map((l, i) => ({ role, n: i + 1, model: l.model, backup: !!l.backup, worker: null, ...(l.only?.length ? { only: l.only } : {}) }));
     const running = open.filter((w) => w.source === 'launched' && w.rule && workerRole(w) === role && isRunning(w, agents, now)).sort((a, b) => a.launchedAt - b.launchedAt);
     const rest: WorkerRow[] = [];
     for (const w of running) {
@@ -145,4 +145,13 @@ export function makeRoom(s: Settings, role: Role, open: WorkerRow[], agents: Orc
       return allowed.filter((m) => !daily(m) && !lane(m)).map((m) => `${m.model} (${m.agent})`).join(', ');
     },
   };
+}
+
+/** The lanes one task may use: reserved lanes of other tasks are left out (their numbers stay as they are). */
+export function forTask(occ: Occupancy | null, task: string | null | undefined): Occupancy | null {
+  if (!occ) return occ;
+  const id = (task ?? '').toUpperCase();
+  const out = {} as Occupancy;
+  for (const role of Object.keys(occ) as Role[]) out[role] = { ...occ[role], slots: occ[role].slots.filter((x) => !x.only?.length || x.only.includes(id)) };
+  return out;
 }

@@ -361,3 +361,17 @@ describe('check loop (0.20.3): no progress', () => {
     assert.ok(heads(h).includes('Check loop finished'), heads(h).join(' | '));
   });
 });
+
+describe('reserved lanes (0.21.0)', () => {
+  test('a lane with only: [tasks] is skipped by other tasks and used by the listed task', async () => {
+    const { parseLanes } = await import('../src/config.ts');
+    const lanes = parseLanes({ implement: [{ model: 'claude:s', only: ['alr-1', ' ', 3] }, { model: 'opencode:x', only: [] }] })!;
+    assert.deepEqual(lanes.implement, [{ model: 'claude:s', only: ['ALR-1'] }, { model: 'opencode:x' }]);
+    const { forTask } = await import('../src/capacity.ts');
+    const occ = { implement: { slots: [{ role: 'implement', n: 1, model: 'claude:s', backup: false, worker: null, only: ['ALR-1'] }, { role: 'implement', n: 2, model: 'opencode:x', backup: false, worker: null }], overflow: [] } } as never;
+    const mine = forTask(occ, 'alr-1') as unknown as { implement: { slots: { n: number }[] } };
+    const other = forTask(occ, 'ALR-2') as unknown as { implement: { slots: { n: number }[] } };
+    assert.deepEqual(mine.implement.slots.map((x) => x.n), [1, 2]);
+    assert.deepEqual(other.implement.slots.map((x) => x.n), [2], 'lane numbers stay');
+  });
+});

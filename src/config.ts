@@ -19,6 +19,8 @@ export interface Lane {
   /** Backup lane: used only when no main (non-backup) lane of the role has a model allowed for the work
    *  (role, data rule, independence, daily limit). Main lanes being busy does not open it. */
   backup?: boolean;
+  /** Reserved lane: only these task identifiers may use it (auto-pick and explicit launches); other tasks skip it. */
+  only?: string[];
 }
 export type RoleLanes = Record<Role, Lane[]>;
 export interface ModelEntry {
@@ -215,7 +217,10 @@ export function parseLanes(v: unknown): RoleLanes | null {
     if (!Array.isArray(list)) continue;
     for (const x of list) {
       const l = obj(x);
-      if (l && typeof l.model === 'string' && l.model.includes(':') && l.model.trim()) out[r].push({ model: l.model.trim(), ...(l.backup === true ? { backup: true } : {}) });
+      if (l && typeof l.model === 'string' && l.model.includes(':') && l.model.trim()) {
+        const only = Array.isArray(l.only) ? [...new Set(l.only.filter((t): t is string => typeof t === 'string' && !!t.trim()).map((t) => t.trim().toUpperCase()))] : [];
+        out[r].push({ model: l.model.trim(), ...(l.backup === true ? { backup: true } : {}), ...(only.length ? { only } : {}) });
+      }
     }
   }
   return out;

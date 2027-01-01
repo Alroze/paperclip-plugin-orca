@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.20.3",
+  "version": "0.21.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -786,6 +786,11 @@
                 "backup": {
                   "type": "boolean",
                   "description": "Backup lane: used only when no main lane of the role has a model allowed for the work (role, data rule, independence, daily limit). Busy main lanes do not open it."
+                },
+                "only": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "Reserved lane: only these tasks (identifiers such as ALR-123) may use it; every other task skips it."
                 }
               }
             }
@@ -806,6 +811,11 @@
                 "backup": {
                   "type": "boolean",
                   "description": "Backup lane: used only when no main lane of the role has a model allowed for the work (role, data rule, independence, daily limit). Busy main lanes do not open it."
+                },
+                "only": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "Reserved lane: only these tasks (identifiers such as ALR-123) may use it; every other task skips it."
                 }
               }
             }
@@ -826,6 +836,11 @@
                 "backup": {
                   "type": "boolean",
                   "description": "Backup lane: used only when no main lane of the role has a model allowed for the work (role, data rule, independence, daily limit). Busy main lanes do not open it."
+                },
+                "only": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "Reserved lane: only these tasks (identifiers such as ALR-123) may use it; every other task skips it."
                 }
               }
             }
@@ -846,6 +861,11 @@
                 "backup": {
                   "type": "boolean",
                   "description": "Backup lane: used only when no main lane of the role has a model allowed for the work (role, data rule, independence, daily limit). Busy main lanes do not open it."
+                },
+                "only": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "Reserved lane: only these tasks (identifiers such as ALR-123) may use it; every other task skips it."
                 }
               }
             }
@@ -866,6 +886,11 @@
                 "backup": {
                   "type": "boolean",
                   "description": "Backup lane: used only when no main lane of the role has a model allowed for the work (role, data rule, independence, daily limit). Busy main lanes do not open it."
+                },
+                "only": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "Reserved lane: only these tasks (identifiers such as ALR-123) may use it; every other task skips it."
                 }
               }
             }
@@ -886,6 +911,11 @@
                 "backup": {
                   "type": "boolean",
                   "description": "Backup lane: used only when no main lane of the role has a model allowed for the work (role, data rule, independence, daily limit). Busy main lanes do not open it."
+                },
+                "only": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "Reserved lane: only these tasks (identifiers such as ALR-123) may use it; every other task skips it."
                 }
               }
             }
