@@ -523,3 +523,26 @@ describe('sub-agents per lane and sub-agent rows (0.22.1)', () => {
     assert.equal(workerSubagents([{ ...w, id: 'w2', agentKind: 'codex', worktree: wt, launchedAt: launched } as never], { claude: root, codex: [] }).size, 0, 'Claude workers only');
   });
 });
+
+describe('0.23.0: break it yourself, named attack cases, evidence table', () => {
+  test('every build round tries to break the change and ends with the evidence table; it is not a verdict', async () => {
+    const { loopSection } = await import('../src/loop.ts');
+    const s = loopSection(parseLoop({ checks: 'pnpm test' }, 'spec', 'ALR-1') as never as Parameters<typeof loopSection>[0]);
+    assert.match(s, /try to break your own change/);
+    assert.match(s, /break the code on purpose/);
+    assert.match(s, /Reread your whole diff against the base/);
+    assert.match(s, /does not replace the independent review/);
+    assert.match(s, /requirement \| test \| result \| commit/);
+    assert.match(s, /full SHA of your last commit/);
+    assert.ok(s.indexOf('try to break') < s.indexOf('Commit your work locally'), 'before the commit instruction');
+  });
+
+  test('plan review names the input or state to attack and uses the security principles when present', async () => {
+    const { planReviewBrief } = await import('../src/loop.ts');
+    const pr = planReviewBrief(parseLoop({ checks: 'pnpm test' }, 'spec', 'ALR-1') as never as Parameters<typeof planReviewBrief>[0]);
+    assert.match(pr, /concrete input or state to attack/);
+    assert.match(pr, /another household's id/);
+    assert.match(pr, /`docs\/security-principles\.md`/);
+    assert.match(pr, /The bar does not change/);
+  });
+});

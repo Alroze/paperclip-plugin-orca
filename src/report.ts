@@ -16,14 +16,15 @@ export function reportSection(workerId: string): string {
   return [
     `## Your report file (required)`,
     `Write your complete report to \`${p}\` in this worktree. Create the folder. It is git-ignored; never commit it. This file is the only thing you may write; everything else stays read-only.`,
-    `Start it with one line: \`VERDICT: PASS\` or \`VERDICT: BLOCK\`. Then list every finding: file and line, what is wrong, whether it blocks, and the evidence (tests or commands you ran and their result). Write it as you go and complete it before your final message.`,
+    `Start it with one line: \`VERDICT: PASS\` or \`VERDICT: BLOCK\`. The second line gives the full SHA you reviewed and its base (\`Reviewed: <sha> on <base>\`). Then list every finding: file and line, what is wrong, whether it blocks, and the evidence (tests or commands you ran and their result). Write it as you go and complete it before your final message.`,
     `The plugin posts this file on the task when you finish, so the verdict survives even if your final message is cut short. Keep the final message short: the verdict and a pointer to the file.`,
   ].join('\n');
 }
 
 /** The comment block for one report: quoted, shortened past REPORT_MAX. */
-export function reportBlock(session: string, rel: string, text: string): string {
+export function reportBlock(session: string, rel: string, text: string, head?: { sha: string; clean: boolean } | null): string {
   const t = text.trim();
+  const stamp = head ? `\nWorktree when the worker finished: \`${head.sha}\`${head.clean ? ', no uncommitted changes' : ', **with uncommitted changes**'} (recorded by the plugin).` : '';
   const body = t.length > REPORT_MAX ? `${t.slice(0, REPORT_MAX)}\n[… ${t.length - REPORT_MAX} more characters are in the file]` : t;
-  return `\n**Report file of \`${session}\`** (\`${rel}\`; the durable result, verdict included):\n${body.split('\n').map((l) => `> ${l}`).join('\n')}`;
+  return `\n**Report file of \`${session}\`** (\`${rel}\`; the durable result, verdict included):${stamp}\n${body.split('\n').map((l) => `> ${l}`).join('\n')}`;
 }

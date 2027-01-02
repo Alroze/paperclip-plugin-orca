@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.23.0
+
+- **Builders try to break their own change.** Every build round's brief now asks the builder, after the checks pass, to attack each "Would block" case with the input or state it names, to break the code once on purpose and confirm a test fails, and to reread the whole diff against the base as an outsider would (out-of-plan changes, leftover debug lines, real-looking personal data or secrets in tests or logs). It is the builder's own check and never a verdict; the independent review is unchanged. The idea comes from PathGuided's Modulator; the tool itself is not installed.
+- **Evidence table.** Every build round ends its final message with a requirement | test | result | commit table, plus the full SHA of the last commit and its base. Missing evidence and commit mix-ups were the most common Security return in the 14 days before this release.
+- **Named attack cases in plan review.** Each "Would block" line must name the concrete input or state to attack (another household's id, a user without the role, a cancelled or repeated request, an unknown state). When the repository has `docs/security-principles.md`, the reviewer uses its principles and cites their numbers.
+- **Exact commit on reports.** Review, QA and security reports give `Reviewed: <sha> on <base>` as their second line. The plugin also stamps the worktree HEAD, and whether it had uncommitted changes, on the posted report.
+
 ## 0.22.2
 
 - **Report files for reviews.** Review, QA and security workers get a brief section telling them to write the whole report to `.orca-plan/reports/<worker id>.md` in the worktree (git-ignored, the only file they may write). The first line is `VERDICT: PASS` or `VERDICT: BLOCK`, then every finding with its evidence. When the worker finishes, the plugin posts the file, quoted, in the "Orca worker finished" comment (up to 40,000 characters) as the durable result. A final message cut short or a lost transcript no longer loses a verdict, which happened three times on 2 Jan. Plan reviews are unchanged, because they write into the plan.

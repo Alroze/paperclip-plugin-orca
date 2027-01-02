@@ -23,6 +23,8 @@ export interface Git {
   mergedIntoMain(dir: string, candidates: string[]): Promise<{ merged: boolean; into: string | null; reason?: string }>;
   /** A short fingerprint of HEAD plus uncommitted changes (plan folder excluded): equal means the worker changed nothing. */
   fingerprint?(dir: string): Promise<string>;
+  /** 0.23.0: full HEAD SHA and whether the checkout is clean (plan folder excluded). */
+  head?(dir: string): Promise<{ sha: string; clean: boolean }>;
 }
 
 export function makeGit(run: GitRun = realRun): Git {
@@ -40,6 +42,11 @@ export function makeGit(run: GitRun = realRun): Git {
       const untracked = await must(['ls-files', '--others', '--exclude-standard'], dir);
       const { createHash } = await import('node:crypto');
       return `${head.slice(0, 12)}:${createHash('sha256').update(diff).update('\0').update(untracked).digest('hex').slice(0, 16)}`;
+    },
+    async head(dir) {
+      const sha = await must(['rev-parse', 'HEAD'], dir);
+      const st = await must(['status', '--porcelain', '--untracked-files=all', '--', '.', ':(exclude).orca-plan'], dir);
+      return { sha, clean: st === '' };
     },
     async mergedIntoMain(dir, candidates) {
       // The main checkout itself, and a detached HEAD, are never "merged work to remove".

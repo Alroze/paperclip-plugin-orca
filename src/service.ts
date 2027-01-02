@@ -250,7 +250,7 @@ export class OrcaService {
     const issue = target?.issue ?? null;
     // A finished worker with nothing readable, or whose terminal ends with a provider error, failed: it is not a result.
     // Report files (0.22.2) of the judging workers on this watch; a report is a result even when the final message is empty.
-    const reports = decision.outcome === 'closed' || decision.outcome === 'expired' ? [] : await this.reports(w, decision);
+    const reports = decision.outcome === 'closed' || decision.outcome === 'expired' ? [] : await this.reports(w, decision, s);
     const checked = decision.outcome === 'finished' && s && issue && !CLOSED.has(issue.status) ? await this.ops.checkResult(decision.rows, s) : null;
     const failure = checked && !(checked.reason !== 'provider_error' && reports.length) ? checked : null;
     if (failure) return this.fail(w, decision, failure, s!, target!);
@@ -333,7 +333,7 @@ export class OrcaService {
   }
 
   /** Report blocks of this watch's open review, QA and security workers whose report file exists and is not empty. */
-  private async reports(w: WatchRow, d: Extract<Decision, { kind: 'hit' }>): Promise<string[]> {
+  private async reports(w: WatchRow, d: Extract<Decision, { kind: 'hit' }>, s?: Settings): Promise<string[]> {
     try {
       const files = this.d.files ?? realFiles;
       const mine = (await this.d.store.listWorkers(w.companyId, { issueId: w.issueId, open: true })).filter((x) => x.watchId === w.id && x.worktree && JUDGING.has(x.purpose ?? ''));
@@ -341,7 +341,10 @@ export class OrcaService {
       for (const x of mine) {
         const rel = reportPath(x.id);
         const text = await files.read(`${x.worktree}/${rel}`);
-        if (text && text.trim()) out.push(reportBlock(x.sessionId ?? d.rows[0]?.orcaSessionId ?? x.id, rel, text));
+        if (!text || !text.trim()) continue;
+        const git = s ? this.d.git(s) : null;
+        const head = git?.head ? await git.head(x.worktree!).catch(() => null) : null;
+        out.push(reportBlock(x.sessionId ?? d.rows[0]?.orcaSessionId ?? x.id, rel, text, head));
       }
       return out;
     } catch (e) {

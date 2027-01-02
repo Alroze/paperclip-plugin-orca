@@ -46,6 +46,10 @@ export const SUBAGENTS_MAX = 8;
 /** Plan section where the plan reviewer lists what an independent code review would block (0.22.0). */
 export const BLOCK_LIST_MARK = '### Would block';
 /** Checklist items carry a file group tag such as [G1]; items in different groups touch different files. */
+/** 0.23.0: try to break your own change before the round counts as done. A self-check, never a verdict. */
+export const BREAK_IT = 'Then try to break your own change, as the reviewer will: for each "Would block" case (or, without that list, each failure, permission and cancellation path you touched), feed it the input or state it names and confirm the code refuses or handles it. Once, break the code on purpose (for example remove a check) and confirm a test fails, then restore it. Reread your whole diff against the base as an outsider would: anything outside the plan, a leftover debug line, real-looking personal data or a secret in tests or logs must go. This is your own check; it does not replace the independent review.';
+/** 0.23.0: the evidence the reviewer asks for most, written by the builder. */
+export const EVIDENCE_TABLE = 'End your final message with an evidence table, one row per plan item or "Would block" case: requirement | test | result | commit. Give the full SHA of your last commit and the base it is on.';
 export const GROUP_RULE = 'Start each checklist item with a file group tag such as `[G1]`, `[G2]`: items that touch the same files share a group, and two groups never touch the same file, so separate sub-agents can implement different groups in parallel. Use one group when everything overlaps.';
 /** A check started longer ago than this with no live job (plugin restart) is run again. */
 export const LOOP_STALE_MS = 45 * 60_000;
@@ -118,6 +122,8 @@ export function loopSection(l: LoopSpec): string {
     '```', l.checks, '```',
     `Also run the repository's own validators that its CI runs for the files you changed (for example migration or schema validators), so the pipeline does not reject what the checks let through.`,
     `Before you finish, go through the plan's "${BLOCK_LIST_MARK}" list (if it has one) and make sure each case is handled and has a test; an independent reviewer checks exactly those.`,
+    BREAK_IT,
+    EVIDENCE_TABLE,
     `Commit your work locally (do not push). When you finish, the plugin runs the same command; if it fails, a fresh session continues from your commits with the failing output.`,
   ].filter(Boolean).join('\n');
 }
@@ -286,7 +292,7 @@ export function planReviewBrief(l: LoopSpec): string {
     `2. Look for: requirements in the specification that no item covers; items that assume code, names or types that do not exist (or miss ones that do); wrong order or hidden dependencies; items too big for one short session; missing or weak tests (failure, edge, security and cancellation cases); files touched that are out of scope; "done when" lines that cannot be checked.`,
     `3. Fix the plan file directly: rewrite, split, reorder or add \`- [ ]\` items. Keep items already ticked \`- [x]\` as they are. Check the file group tags (\`[G1]\`, …): two groups must never touch the same file; merge groups that do.`,
     `4. Add this section at the top of the plan: \`${PLAN_REVIEW_MARK}\`, then one line per problem you found and what you changed. If the plan was fine, say so in one line.`,
-    `5. Under it add \`${BLOCK_LIST_MARK}\`: one line per case an independent code reviewer of this change would block for (specification requirements, migration and validator rules the pipeline enforces, restore, cancellation and failure paths, consent, privacy and security). Each line names the checklist item and test that covers it; add items where none does. The bar does not change: this list tells the implementer what the review will check.`,
+    `5. Under it add \`${BLOCK_LIST_MARK}\`: one line per case an independent code reviewer of this change would block for (specification requirements, migration and validator rules the pipeline enforces, restore, cancellation and failure paths, consent, privacy and security). Each line names the concrete input or state to attack (for example another household\'s id, a user without the role, a cancelled or repeated request, an unknown state), and the checklist item and test that covers it; add items where none does. If the repository has \`docs/security-principles.md\`, use its principles for these cases and cite their numbers. The bar does not change: this list tells the implementer what the review will check.`,
     `6. Do not change any other file. Do not commit, push or install anything. The check command the plan must keep green: \`${l.checks}\`.`,
     '',
     `## Specification`,

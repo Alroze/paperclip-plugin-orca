@@ -57,3 +57,23 @@ describe('report files (0.22.2)', () => {
     assert.match(last, /durable result \(verdict included\), even if the final message above is cut short/);
   });
 });
+
+describe('0.23.0: exact commit on every report', () => {
+  test('the reviewer names the SHA it reviewed, and the plugin stamps the worktree HEAD on the posted report', async () => {
+    assert.match(reportSection('w1'), /Reviewed: <sha> on <base>/);
+    assert.match(reportBlock('s', 'r.md', 'VERDICT: PASS', { sha: 'a'.repeat(40), clean: true }), new RegExp(`Worktree when the worker finished: \`${'a'.repeat(40)}\`, no uncommitted changes`));
+    assert.match(reportBlock('s', 'r.md', 'VERDICT: PASS', { sha: 'b'.repeat(40), clean: false }), /with uncommitted changes/);
+    assert.doesNotMatch(reportBlock('s', 'r.md', 'VERDICT: PASS'), /Worktree when/);
+
+    const h = harness();
+    h.git.head = { sha: 'c'.repeat(40), clean: true };
+    h.orca.readText = new Error('agent_no_transcript');
+    const sec = await securityLaunch(h);
+    h.loop.files.set(`${WORKTREE}/${reportPath(sec.id)}`, 'VERDICT: PASS\nReviewed: x on y');
+    h.agents.list = [worker({ state: 'done', updatedAt: h.clock.t + 1000, lastAssistantMessage: '' })];
+    h.orca.screens.term_1 = ['done'];
+    await tick(h, 2);
+    const last = h.comments.filter((c) => /Orca worker finished/.test(c.body)).at(-1)!.body;
+    assert.ok(last.includes(`\`${'c'.repeat(40)}\`, no uncommitted changes`), last.slice(0, 600));
+  });
+});
