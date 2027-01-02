@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.21.1",
+  "version": "0.22.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -296,6 +296,12 @@
               "complex": {
                 "type": "boolean",
                 "description": "Default true: Opus writes the approach (analysis, design decisions, risks, coarse steps), then Sonnet turns it into the detailed checklist. Set false for a small, well-understood fix: Sonnet writes the whole plan and Opus is not used."
+              },
+              "subagents": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8,
+                "description": "Most sub-agents one implementation round may run in parallel, one per file group of the plan (default and ceiling: the plugin's sub-agents setting). 1: the round works alone."
               }
             },
             "description": "Implementation only. Plan first, then build until green (see the tool description). The brief is the specification: what to build, constraints, files in scope, acceptance criteria."
@@ -1089,6 +1095,13 @@
         "type": "boolean",
         "title": "Implementation launches must use the check loop (plan phase first, then rounds until the checks pass)",
         "default": false
+      },
+      "subagents": {
+        "type": "integer",
+        "title": "Sub-agents per implementation round (the plan's file groups are split across them; 1 = work alone)",
+        "minimum": 1,
+        "maximum": 8,
+        "default": 1
       }
     }
   },

@@ -388,3 +388,71 @@ describe('reserved lanes first (0.21.1)', () => {
     assert.equal(out[0]!.lane, 1);
   });
 });
+
+describe('sub-agents and the block list (0.22.0)', () => {
+  test('parseLoop and settings: subagents is optional, a whole number from 1 to 8', async () => {
+    const { parseSettings } = await import('../src/config.ts');
+    assert.equal(parseSettings({}).subagents, 1);
+    assert.equal(parseSettings({ subagents: 3 }).subagents, 3);
+    assert.equal(parseSettings({ subagents: 20 }).subagents, 1, 'out of range falls back to the default');
+    const l = parseLoop({ checks: 'x', subagents: 2 }, 'b', 'A');
+    assert.ok(!('error' in l));
+    assert.equal((l as { subagents?: number }).subagents, 2);
+    assert.equal('subagents' in (parseLoop({ checks: 'x' }, 'b', 'A') as object), false);
+    assert.match((parseLoop({ checks: 'x', subagents: 0 }, 'b', 'A') as { error: string }).error, /subagents/);
+    assert.match((parseLoop({ checks: 'x', subagents: 1.5 }, 'b', 'A') as { error: string }).error, /subagents/);
+  });
+
+  test('round brief: sub-agent section only above 1; validators and block list always', async () => {
+    const { loopSection } = await import('../src/loop.ts');
+    const base = parseLoop({ checks: 'pnpm test' }, 'spec', 'ALR-1') as never as Parameters<typeof loopSection>[0];
+    const alone = loopSection(base);
+    assert.doesNotMatch(alone, /Sub-agents/);
+    assert.match(alone, /validators that its CI runs/);
+    assert.match(alone, /### Would block/);
+    const three = loopSection({ ...base, subagents: 3 });
+    assert.match(three, /### Sub-agents \(up to 3 at a time\)/);
+    assert.match(three, /isolated copy of this worktree/);
+    assert.match(three, /run the checks yourself/);
+  });
+
+  test('planners tag file groups; the plan reviewer writes the block list and checks the groups', async () => {
+    const { detailBrief, planReviewBrief } = await import('../src/loop.ts');
+    const l = parseLoop({ checks: 'pnpm test' }, 'spec', 'ALR-1') as never as Parameters<typeof detailBrief>[0];
+    assert.match(detailBrief(l), /\[G1\]/);
+    assert.match(planBrief(l), /two groups never touch the same file/);
+    const pr = planReviewBrief(l);
+    assert.match(pr, /### Would block/);
+    assert.match(pr, /The bar does not change/);
+    assert.match(pr, /merge groups that do/);
+    assert.match(pr, /6\. Do not change any other file/);
+  });
+
+  test('launch: the setting caps the launch, and the implementation brief carries the section', async () => {
+    const h = harness({ subagents: 2 });
+    reported(h);
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    const r = await launchLoop(h, { loop: { checks: 'pnpm test parser', maxRounds: 3, subagents: 5 } });
+    assert.equal(r.error, undefined, r.error);
+    assert.equal(h.store.workers[0]!.purpose, 'implement');
+    assert.match(h.orca.launched[0]!.prompt!, /### Sub-agents \(up to 2 at a time\)/);
+    const h1 = harness();
+    reported(h1);
+    h1.loop.files.set(PLAN, OPEN_PLAN);
+    await launchLoop(h1, { loop: { checks: 'pnpm test parser', maxRounds: 3, subagents: 4 } });
+    assert.doesNotMatch(h1.orca.launched[0]!.prompt!, /Sub-agents/, 'setting 1 means work alone');
+  });
+
+  test('next rounds keep the sub-agent count', async () => {
+    const h = harness({ subagents: 3 });
+    reported(h);
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    await launchLoop(h);
+    h.loop.results = [RED, GREEN];
+    await finish(h);
+    const rounds = h.orca.launched.filter((x) => /## Checks \(round/.test(x.prompt ?? ''));
+    assert.ok(rounds.length >= 2, heads(h).join(' | '));
+    assert.match(rounds.at(-1)!.prompt!, /round 2 of 3/);
+    assert.match(rounds.at(-1)!.prompt!, /up to 3 at a time/);
+  });
+});

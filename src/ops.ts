@@ -366,7 +366,7 @@ export class Ops {
       if (purpose !== 'implement') return fail('loop is only for purpose "implement": plan first, then implementation rounds until the checks pass.');
       const l = parseLoop(p.loop, brief, t.issue.identifier);
       if ('error' in l) return fail(l.error);
-      loop = l;
+      loop = { ...l, subagents: Math.min(l.subagents ?? s.subagents, s.subagents) };
     } else if (purpose === 'implement' && s.requireLoop) {
       return fail('Implementation launches need loop: {checks: "<command that must pass in the worktree>"}. The plugin has a planning worker write the micro-task plan first, then runs implementation rounds until the checks pass; the brief is the specification. See the orca_worker_launch description.');
     }

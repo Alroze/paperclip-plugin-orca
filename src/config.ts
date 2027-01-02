@@ -83,6 +83,8 @@ export interface Settings {
   capacity: CapacitySettings;
   /** 0.19.0: implementation launches must carry a check loop (plan phase, then build rounds until the checks pass). */
   requireLoop: boolean;
+  /** 0.22.0: most sub-agents one implementation round may run in parallel (one per file group of the plan). 1: work alone. */
+  subagents: number;
 }
 /** Bounds the CEO capacity tools (orca_lanes_adjust, agent_runs_adjust) must stay inside. */
 export interface CapacitySettings {
@@ -176,6 +178,7 @@ export const DEFAULTS: Settings = {
   claudeReading: null,
   capacity: CAPACITY_DEFAULTS,
   requireLoop: false,
+  subagents: 1,
 };
 
 // ---- parsing ----------------------------------------------------------------------------------------------------
@@ -320,6 +323,7 @@ export function parseSettings(raw: unknown): Settings {
     claudeReading: parseReading(r.claudeReading),
     capacity: parseCapacity(r),
     requireLoop: bool(r.requireLoop, DEFAULTS.requireLoop),
+    subagents: int(r.subagents, DEFAULTS.subagents, 1, 8),
   };
 }
 

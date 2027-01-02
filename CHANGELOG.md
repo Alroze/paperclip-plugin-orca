@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.22.0
+
+- **Sub-agents per implementation round.** A new setting, `subagents` (1–8, default 1), caps how many sub-agents one check-loop round may run in parallel. A launch may ask for fewer with `loop.subagents`, but never more than the setting. Above 1, the round brief tells the lead to split the open plan items by file group across sub-agents, each on an isolated copy of the worktree. The lead then brings their commits together, ticks the items and runs the checks itself. One lane and one review, as before.
+- **File groups in plans.** Planners tag every checklist item with a file group (`[G1]`, `[G2]`, …). Two groups never touch the same file. The plan reviewer merges any groups that do.
+- **"Would block" list.** The plan reviewer adds a `### Would block` list: the cases an independent code review would block for, each tied to a checklist item and test. The review bar doesn't change, but the implementer knows what it will check.
+- **Pipeline validators.** Every round brief asks the implementer to run the repository validators its CI runs for the changed files, and to go through the block list before finishing.
+
 ## 0.21.1
 
 - **Reserved lanes come first.** Auto-pick's even spread (0.16.0) sorted by today's use, so a busy reserved lane lost to a less-used shared lane, and BYO-AI rounds landed on `orca-developer-*`. A free lane reserved for the task now always comes before shared lanes.

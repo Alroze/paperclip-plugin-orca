@@ -33,12 +33,20 @@ export interface LoopSpec {
   /** One line about that step: the checks result, or why it stopped. */
   note?: string;
   checkingAt: number | null;
+  /** 0.22.0: most sub-agents an implementation round may run in parallel, one per file group (1: work alone). */
+  subagents?: number;
 }
 
 export const LOOP_DEFAULT_ROUNDS = 4;
 export const LOOP_MAX_ROUNDS = 6;
 export const LOOP_DEFAULT_TIMEOUT_MIN = 15;
 export const LOOP_MAX_TIMEOUT_MIN = 30;
+/** Highest sub-agent count a setting or a launch may ask for. */
+export const SUBAGENTS_MAX = 8;
+/** Plan section where the plan reviewer lists what an independent code review would block (0.22.0). */
+export const BLOCK_LIST_MARK = '### Would block';
+/** Checklist items carry a file group tag such as [G1]; items in different groups touch different files. */
+export const GROUP_RULE = 'Start each checklist item with a file group tag such as `[G1]`, `[G2]`: items that touch the same files share a group, and two groups never touch the same file, so separate sub-agents can implement different groups in parallel. Use one group when everything overlaps.';
 /** A check started longer ago than this with no live job (plugin restart) is run again. */
 export const LOOP_STALE_MS = 45 * 60_000;
 const OUTPUT_TAIL = 6000;
@@ -90,7 +98,9 @@ export function parseLoop(raw: unknown, brief: string, task: string): LoopSpec |
   const plan = typeof r.plan === 'string' && r.plan.trim() ? r.plan.trim() : defaultPlanPath(task);
   if (plan.startsWith('/') || plan.split('/').includes('..')) return { error: 'loop.plan must be a path inside the worktree (relative, no "..").' };
   if (r.complex !== undefined && typeof r.complex !== 'boolean') return { error: 'loop.complex must be true or false.' };
-  return { checks, maxRounds, round: 1, timeoutMinutes, plan, brief, phase: 'build', planRound: 1, state: 'pending', checkingAt: null, complex: r.complex !== false };
+  const subagents = r.subagents === undefined || r.subagents === null ? undefined : num(r.subagents, 1, 1, SUBAGENTS_MAX, 'subagents');
+  if (typeof subagents === 'object') return subagents;
+  return { checks, maxRounds, round: 1, timeoutMinutes, plan, brief, phase: 'build', planRound: 1, state: 'pending', checkingAt: null, complex: r.complex !== false, ...(subagents ? { subagents } : {}) };
 }
 
 export function readLoop(saved: string | null): LoopSpec | null {
@@ -106,8 +116,22 @@ export function loopSection(l: LoopSpec): string {
     `Ticking matters: the plan file is git-ignored on purpose, but edit it anyway. Change \`- [ ]\` to \`- [x]\` for every item you finished, including items an earlier round already did. The loop counts only ticked items, so unticked work gets sent back.`,
     `Before you finish, run this in the worktree and fix what fails until it passes:`,
     '```', l.checks, '```',
+    `Also run the repository's own validators that its CI runs for the files you changed (for example migration or schema validators), so the pipeline does not reject what the checks let through.`,
+    `Before you finish, go through the plan's "${BLOCK_LIST_MARK}" list (if it has one) and make sure each case is handled and has a test; an independent reviewer checks exactly those.`,
+    subagentSection(l),
     `Commit your work locally (do not push). When you finish, the plugin runs the same command; if it fails, a fresh session continues from your commits with the failing output.`,
   ].filter(Boolean).join('\n');
+}
+
+/** 0.22.0: how the round may split its work across sub-agents. Empty when it must work alone. */
+export function subagentSection(l: LoopSpec): string {
+  const n = l.subagents ?? 1;
+  if (n < 2) return '';
+  return [
+    `### Sub-agents (up to ${n} at a time)`,
+    `If the open items fall into two or more file groups (\`[G1]\`, \`[G2]\`, …) and your harness can run sub-agents, run up to ${n} in parallel, one group each, each in its own isolated copy of this worktree (for example a sub-agent with worktree isolation). Give each the specification, its items and the check command; each writes tests first and commits locally, never pushes.`,
+    `You stay the lead: bring their commits into this worktree, resolve any overlap, tick the finished items, then run the checks yourself. Work alone when the groups share files, when only one group is open, or when your harness has no sub-agents.`,
+  ].join('\n');
 }
 
 /** The brief of the next round: the original brief, what failed, and the loop section. */
@@ -170,6 +194,7 @@ export function detailBrief(l: LoopSpec, previousProblem?: string): string {
     `1. Read the specification, the approach, and the code it names. Keep the approach's decisions; if one is clearly wrong, write a short note at the top and follow the specification.`,
     `2. Add a "Checklist" section to the same file, in dependency order, with one \`- [ ]\` line per item. Each item is small (one function, one file or one test group; about 30 minutes of work) and says: the exact files it may touch, the exact names and types to add or change, the tests that prove it (file and test names, with the cases to cover, including failure and edge cases), and "done when" in one line. Every step of the approach must be covered.`,
     `   - Put the tests before the code that makes them pass, or in the same item.`,
+    `   - ${GROUP_RULE}`,
     `   - Keep the existing sections; end with the check command every item must keep green: \`${l.checks}\`.`,
     `3. Do not change any other file. Do not commit, push or install anything.`,
     previousProblem ? `\n## Your previous attempt\n${previousProblem}` : null,
@@ -189,6 +214,7 @@ export function planBrief(l: LoopSpec, previousProblem?: string): string {
     `   - A short "Goal" and "Out of scope" section.`,
     `   - A checklist, in dependency order, with one \`- [ ]\` line per item. Each item is small (one function, one file or one test group; about 30 minutes of work) and says: the exact files it may touch, the exact names and types to add or change, the tests that prove it (file and test names, with the cases to cover, including failure and edge cases), and "done when" in one line.`,
     `   - Put the tests before the code that makes them pass, or in the same item.`,
+    `   - ${GROUP_RULE}`,
     `   - End with the check command every item must keep green: \`${l.checks}\`.`,
     `3. Do not change any other file. Do not commit, push or install anything.`,
     previousProblem ? `\n## Your previous attempt\n${previousProblem}` : null,
@@ -253,9 +279,10 @@ export function planReviewBrief(l: LoopSpec): string {
     '',
     `1. Read the specification, then the plan, then the code the plan touches (use \`code-graph\` if it is available).`,
     `2. Look for: requirements in the specification that no item covers; items that assume code, names or types that do not exist (or miss ones that do); wrong order or hidden dependencies; items too big for one short session; missing or weak tests (failure, edge, security and cancellation cases); files touched that are out of scope; "done when" lines that cannot be checked.`,
-    `3. Fix the plan file directly: rewrite, split, reorder or add \`- [ ]\` items. Keep items already ticked \`- [x]\` as they are.`,
+    `3. Fix the plan file directly: rewrite, split, reorder or add \`- [ ]\` items. Keep items already ticked \`- [x]\` as they are. Check the file group tags (\`[G1]\`, …): two groups must never touch the same file; merge groups that do.`,
     `4. Add this section at the top of the plan: \`${PLAN_REVIEW_MARK}\`, then one line per problem you found and what you changed. If the plan was fine, say so in one line.`,
-    `5. Do not change any other file. Do not commit, push or install anything. The check command the plan must keep green: \`${l.checks}\`.`,
+    `5. Under it add \`${BLOCK_LIST_MARK}\`: one line per case an independent code reviewer of this change would block for (specification requirements, migration and validator rules the pipeline enforces, restore, cancellation and failure paths, consent, privacy and security). Each line names the checklist item and test that covers it; add items where none does. The bar does not change: this list tells the implementer what the review will check.`,
+    `6. Do not change any other file. Do not commit, push or install anything. The check command the plan must keep green: \`${l.checks}\`.`,
     '',
     `## Specification`,
     l.brief,
