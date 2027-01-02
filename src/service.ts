@@ -1,6 +1,7 @@
 // The three tools and the poll job. All Paperclip, Orca and clock access comes in through Deps so tests can fake it.
 import { evaluate, type Decision, type Outcome } from './detect.ts';
-import type { ChecksRun, LoopFiles } from './loop.ts';
+import { realFiles, type ChecksRun, type LoopFiles } from './loop.ts';
+import { JUDGING, reportBlock, reportPath } from './report.ts';
 import type { Settings } from './config.ts';
 import type { OrcaCli } from './cli.ts';
 import type { Git } from './git.ts';
@@ -248,7 +249,10 @@ export class OrcaService {
     const target = await this.rowIssue(w);
     const issue = target?.issue ?? null;
     // A finished worker with nothing readable, or whose terminal ends with a provider error, failed: it is not a result.
-    const failure = decision.outcome === 'finished' && s && issue && !CLOSED.has(issue.status) ? await this.ops.checkResult(decision.rows, s) : null;
+    // Report files (0.22.2) of the judging workers on this watch; a report is a result even when the final message is empty.
+    const reports = decision.outcome === 'closed' || decision.outcome === 'expired' ? [] : await this.reports(w, decision);
+    const checked = decision.outcome === 'finished' && s && issue && !CLOSED.has(issue.status) ? await this.ops.checkResult(decision.rows, s) : null;
+    const failure = checked && !(checked.reason !== 'provider_error' && reports.length) ? checked : null;
     if (failure) return this.fail(w, decision, failure, s!, target!);
     if (!issue || CLOSED.has(issue.status)) {
       if (await store.close(w.id, 'finished', issue ? `issue_${issue.status}` : 'issue_not_visible', now, decision.progress.lastState)) {
@@ -263,7 +267,7 @@ export class OrcaService {
     const status = decision.outcome === 'expired' ? 'expired' : 'finished';
     if (!(await store.close(w.id, status, decision.outcome, now, decision.progress.lastState))) return false;
     try {
-      await issues.comment(issue.id, this.body(w, decision, now), w.companyId, target!.acting);
+      await issues.comment(issue.id, this.body(w, decision, now, reports), w.companyId, target!.acting);
     } catch (e) {
       await store.reopen(w.id);
       throw e;
@@ -328,7 +332,25 @@ export class OrcaService {
     ].filter(Boolean).join('\n');
   }
 
-  private body(w: WatchRow, d: Extract<Decision, { kind: 'hit' }>, now: number): string {
+  /** Report blocks of this watch's open review, QA and security workers whose report file exists and is not empty. */
+  private async reports(w: WatchRow, d: Extract<Decision, { kind: 'hit' }>): Promise<string[]> {
+    try {
+      const files = this.d.files ?? realFiles;
+      const mine = (await this.d.store.listWorkers(w.companyId, { issueId: w.issueId, open: true })).filter((x) => x.watchId === w.id && x.worktree && JUDGING.has(x.purpose ?? ''));
+      const out: string[] = [];
+      for (const x of mine) {
+        const rel = reportPath(x.id);
+        const text = await files.read(`${x.worktree}/${rel}`);
+        if (text && text.trim()) out.push(reportBlock(x.sessionId ?? d.rows[0]?.orcaSessionId ?? x.id, rel, text));
+      }
+      return out;
+    } catch (e) {
+      this.d.log.warn('report file read failed', { watchId: w.id, task: w.issueIdentifier, error: String(e instanceof Error ? e.message : e).slice(0, 200) });
+      return [];
+    }
+  }
+
+  private body(w: WatchRow, d: Extract<Decision, { kind: 'hit' }>, now: number, reports: string[] = []): string {
     const head = d.outcome === 'finished' ? 'Orca worker finished'
       : d.outcome === 'attention' ? 'Orca worker needs attention'
       : d.outcome === 'closed' ? 'Orca worker closed or not found'
@@ -344,7 +366,8 @@ export class OrcaService {
       w.kind === 'worktree' ? `- Worktree watched: \`${w.target}\`` : null,
       `- To verify: ${w.verify}`,
       ...full,
-      `${full.length ? 'This comment holds the full final message: treat it as the durable result (verdict included) if `orca agent read` no longer finds the transcript. ' : ''}Read the full result with \`orca agent read ${sessionHint}\`, verify it, then continue the flow. Clear the backstop monitor once the worker's work is done. If you send the worker more work, register it again with \`orca_watch_add\`.`,
+      ...reports,
+      `${reports.length ? 'This comment holds the worker\'s report file: it is the durable result (verdict included), even if the final message above is cut short. ' : full.length ? 'This comment holds the full final message: treat it as the durable result (verdict included) if `orca agent read` no longer finds the transcript. ' : ''}Read the full result with \`orca agent read ${sessionHint}\`, verify it, then continue the flow. Clear the backstop monitor once the worker's work is done. If you send the worker more work, register it again with \`orca_watch_add\`.`,
     ].filter(Boolean).join('\n');
   }
 }

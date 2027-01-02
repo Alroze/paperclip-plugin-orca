@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.22.2
+
+- **Report files for reviews.** Review, QA and security workers get a brief section telling them to write the whole report to `.orca-plan/reports/<worker id>.md` in the worktree (git-ignored, the only file they may write). The first line is `VERDICT: PASS` or `VERDICT: BLOCK`, then every finding with its evidence. When the worker finishes, the plugin posts the file, quoted, in the "Orca worker finished" comment (up to 40,000 characters) as the durable result. A final message cut short or a lost transcript no longer loses a verdict, which happened three times on 2 Jan. Plan reviews are unchanged, because they write into the plan.
+- A worker with an empty final message but a report file counts as finished, not "no result". Provider errors still fail as before.
+
 ## 0.22.1
 
 - **Sub-agents per lane.** A development lane can carry its own `subagents` (1–8), set in the lane editor. Lanes without one use the plugin setting, which is now also on the "Lanes per role" tab. A launch's `loop.subagents` can lower the count but never raise it. The count is decided when the round's lane is known, so each round follows its own lane.

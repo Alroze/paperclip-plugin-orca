@@ -12,6 +12,7 @@ import type { OrcaService, RunCtx, ToolOut, IssueInfo } from './service.ts';
 import type { WorkerRow, WorktreeRow } from './store.ts';
 import { Board, MAX_WAKES, WAIT_MS, queueAhead, queuedText, waitingByRole } from './waitlist.ts';
 import { age } from './service.ts';
+import { JUDGING, reportSection } from './report.ts';
 import { LOOP_STALE_MS, PLAN_DIR, PLAN_ROUNDS, checksLine, loopSection, subagentSection, subagentsFor, planReviewBrief, planReviewed, nextRoundBrief, parseLoop, planBrief, approachBrief, detailBrief, hasApproach, planItems, readLoop, realChecks, realFiles, tail, type ChecksResult, type LoopSpec } from './loop.ts';
 
 const CLOSED = new Set(['done', 'cancelled']);
@@ -488,8 +489,16 @@ export class Ops {
     // Sub-agents (0.22.1): the lane's own count, else the plugin setting; a launch may ask for fewer. Build rounds only.
     const subs = loop && loop.phase === 'build' && purpose === 'implement' ? subagentsFor(s, role, lane, loop.subagents) : 1;
     const withSubs = subs > 1 ? `${fullBrief}\n\n${subagentSection(subs)}` : fullBrief;
-    const full = needsNoSensitiveLine(s, agent, model) ? `${withSubs}\n\n${NO_SENSITIVE_LINE}` : withSubs;
-    const w = blankWorker({ id: this.d.uuid(), companyId: run.companyId, issueId: t.issue.id, issueIdentifier: t.issue.identifier, agentId: run.agentId, runId: run.runId || null, source: 'launched',
+    // Report file (0.22.2): a judging worker writes its whole report where the plugin can read it back. Plan reviews edit the plan instead.
+    const wid = this.d.uuid();
+    const judges = JUDGING.has(purpose) && loop?.phase !== 'planReview';
+    if (judges && !loop) {
+      try { await this.files.exclude(tree.path, PLAN_DIR); }
+      catch (e) { this.d.log.warn('could not exclude the plan folder from git', { worktree: tree.path, error: err(e) }); }
+    }
+    const withReport = judges ? `${withSubs}\n\n${reportSection(wid)}` : withSubs;
+    const full = needsNoSensitiveLine(s, agent, model) ? `${withReport}\n\n${NO_SENSITIVE_LINE}` : withReport;
+    const w = blankWorker({ id: wid, companyId: run.companyId, issueId: t.issue.id, issueIdentifier: t.issue.identifier, agentId: run.agentId, runId: run.runId || null, source: 'launched',
       agentKind: agent, model, rule: ruleKey(rule), dataClass: data, worktree: tree.path, repo: repoName, launchedAt: now,
       purpose, provider: rule.provider, reviewsWorkerId: reviewed?.id ?? null, lane, autoReview, loop: loop ? JSON.stringify(loop) : null,
       // The task whose work this worker judges, when it is another task: its assignee is woken when this task is done (handoff.ts).
