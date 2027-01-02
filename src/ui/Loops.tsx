@@ -2,6 +2,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { usePluginData, type useHostNavigation } from '@paperclipai/plugin-sdk/ui';
 import type { LoopStatus, LoopStepView, LoopView, LoopsView } from '../loops.ts';
+import { SubagentList } from './OrcaShared.tsx';
 
 const REFRESH_MS = 30_000;
 const hm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
@@ -45,15 +46,16 @@ function Steps({ l }: { l: LoopView }) {
       <caption className="sr">Steps of the loop on {l.issueIdentifier}</caption>
       <thead><tr><th scope="col">Step</th><th scope="col">Model</th><th scope="col">Started</th><th scope="col">Took</th><th scope="col">Result</th></tr></thead>
       <tbody>
-        {l.steps.map((s) => (
+        {l.steps.flatMap((s) => [
           <tr key={s.workerId}>
             <td>{stepLabel(s)}</td>
             <td><code>{s.model ?? '?'}</code>{s.provider ? <span className="hint"> ({s.provider})</span> : null}</td>
             <td>{hm(s.launchedAt)}</td>
             <td>{s.closedAt !== null ? mins(s.closedAt - s.launchedAt) : '…'}</td>
             <td>{stepResult(s)}</td>
-          </tr>
-        ))}
+          </tr>,
+          s.subagents?.length ? <tr key={`${s.workerId}-subs`}><td colSpan={5}><SubagentList subs={s.subagents} label={`Sub-agents of ${stepLabel(s)}`} /></td></tr> : null,
+        ])}
       </tbody>
     </table>
   );

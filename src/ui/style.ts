@@ -33,6 +33,7 @@ export const css = `
 .orca .chart .hit{fill:transparent}.orca .chart .hit:hover{fill:var(--accent);opacity:.35}
 .orca .lanes{margin:0;padding:0;list-style:none;display:grid;gap:4px}.orca .lanes li{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;padding:4px 0;border-bottom:1px solid var(--border)}
 .orca .lanes .no{font-variant-numeric:tabular-nums;color:var(--muted-foreground);min-width:52px}
+.orca .subs{margin:0;padding:0 0 0 8px;list-style:none;display:grid;gap:4px;font-size:0.92em}.orca .subs li{overflow-wrap:anywhere}
 .orca{--series-1:#257de0;--series-2:#f47230;--series-3:#00b894;--series-4:#f2a600;--series-5:#ee7fac;--series-6:#008a17;--series-7:#6a4ce2;--series-8:#ec4647}
 .dark .orca,[data-theme=dark] .orca{--series-1:#338ced;--series-2:#e76624;--series-3:#00a888;--series-4:#d28e05;--series-5:#e24d8b;--series-6:#0aac23;--series-7:#9887ef;--series-8:#eb6263}
 `;

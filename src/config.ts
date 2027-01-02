@@ -21,6 +21,8 @@ export interface Lane {
   backup?: boolean;
   /** Reserved lane: only these task identifiers may use it (auto-pick and explicit launches); other tasks skip it. */
   only?: string[];
+  /** 0.22.1: sub-agents a build round on this lane may run; unset: the plugin's subagents setting. */
+  subagents?: number;
 }
 export type RoleLanes = Record<Role, Lane[]>;
 export interface ModelEntry {
@@ -222,7 +224,8 @@ export function parseLanes(v: unknown): RoleLanes | null {
       const l = obj(x);
       if (l && typeof l.model === 'string' && l.model.includes(':') && l.model.trim()) {
         const only = Array.isArray(l.only) ? [...new Set(l.only.filter((t): t is string => typeof t === 'string' && !!t.trim()).map((t) => t.trim().toUpperCase()))] : [];
-        out[r].push({ model: l.model.trim(), ...(l.backup === true ? { backup: true } : {}), ...(only.length ? { only } : {}) });
+        const sub = typeof l.subagents === 'number' && Number.isInteger(l.subagents) && l.subagents >= 1 && l.subagents <= 8 ? l.subagents : null;
+        out[r].push({ model: l.model.trim(), ...(l.backup === true ? { backup: true } : {}), ...(only.length ? { only } : {}), ...(sub ? { subagents: sub } : {}) });
       }
     }
   }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.22.1
+
+- **Sub-agents per lane.** A development lane can carry its own `subagents` (1–8), set in the lane editor. Lanes without one use the plugin setting, which is now also on the "Lanes per role" tab. A launch's `loop.subagents` can lower the count but never raise it. The count is decided when the round's lane is known, so each round follows its own lane.
+- **Sub-agent rows.** The task tab (active and history) and the Loops page show the Claude sub-agents a worker ran, under its row. Each row shows its task line, model, state (finished, working, or stopped without finishing), time, tokens, and its final reply, shortened to 300 characters and redacted. They are read from the transcripts and the `.meta.json` files Claude Code writes, read-only. Codex and opencode sub-agents aren't shown.
+- Unticking "Backup" on a lane no longer drops its other settings (`only`, `subagents`).
+
 ## 0.22.0
 
 - **Sub-agents per implementation round.** A new setting, `subagents` (1–8, default 1), caps how many sub-agents one check-loop round may run in parallel. A launch may ask for fewer with `loop.subagents`, but never more than the setting. Above 1, the round brief tells the lead to split the open plan items by file group across sub-agents, each on an isolated copy of the worktree. The lead then brings their commits together, ticks the items and runs the checks itself. One lane and one review, as before.

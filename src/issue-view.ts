@@ -7,6 +7,7 @@ import type { OrcaService } from './service.ts';
 import type { WatchRow, WorkerRow } from './store.ts';
 import type { UsageStore } from './usage/store.ts';
 import { workerUsage, type WorkerUsage } from './usage/view.ts';
+import { workerSubagents, type Roots, type SubagentInfo } from './usage/transcripts.ts';
 
 export const HISTORY_LIMIT = 50;
 const LINK_LIMIT = 50;
@@ -41,6 +42,22 @@ export interface OrcaWorkerView {
   source: WorkerRow['source'];
   /** Tokens and cost as Usage Pricing reported them; absent when the usage could not be read. */
   usage?: WorkerUsage;
+  /** 0.22.1: the worker's Claude sub-agents (task, status, tokens, short final message); absent when it ran none. */
+  subagents?: SubagentView[];
+}
+export interface SubagentView {
+  id: string; description: string | null; model: string | null;
+  /** finished; working (activity in the last 10 minutes); stopped (no activity since, not marked finished). */
+  state: 'finished' | 'working' | 'stopped';
+  startedAt: number | null; lastAt: number | null; requests: number; input: number; cached: number; output: number;
+  final: string | null;
+}
+const SUB_IDLE_MS = 10 * 60_000;
+/** Shortened and redacted for the page: the task line, the state, tokens and at most 300 characters of the final reply. */
+export function subagentView(x: SubagentInfo, now: number): SubagentView {
+  const state = x.finished ? 'finished' : x.lastAt !== null && now - x.lastAt < SUB_IDLE_MS ? 'working' : 'stopped';
+  return { id: redact(x.id, 40)!, description: redact(x.description, 120), model: redact(x.model, 80), state, startedAt: x.startedAt, lastAt: x.lastAt,
+    requests: x.requests, input: x.input, cached: x.cached, output: x.output, final: redact(x.final, 300) };
 }
 export interface ReviewLinkView {
   /** `reviewed-by`: another task's worker reviews this task. `reviews`: this task's worker reviews another task. */
@@ -127,7 +144,7 @@ export const emptyIssueView = (issueId: string, now: number, visible: boolean): 
 });
 
 /** Reads the task (the host decides what the plugin may see), then its workers; company scoped, bounded, indexed. */
-export async function issueOrca(svc: OrcaService, companyId: string, issueId: string, usage?: UsageStore): Promise<IssueOrcaView> {
+export async function issueOrca(svc: OrcaService, companyId: string, issueId: string, usage?: UsageStore, roots?: Roots): Promise<IssueOrcaView> {
   const d = svc.d;
   const now = d.now();
   const issue = await svc.issue(issueId, companyId);
@@ -153,6 +170,12 @@ export async function issueOrca(svc: OrcaService, companyId: string, issueId: st
       const byId = new Map(workers.map((w) => [w.id, w]));
       for (const v of [...view.active, ...view.history]) v.usage = workerUsage(byId.get(v.id)!, rows);
     } catch (e) { d.log.warn('usage read failed', { error: err(e) }); }
+  }
+  if (workers.length) {
+    try {
+      const subs = workerSubagents(workers, roots);
+      for (const v of [...view.active, ...view.history]) { const s = subs.get(v.id); if (s) v.subagents = s.map((x) => subagentView(x, now)); }
+    } catch (e) { d.log.warn('sub-agent read failed', { error: err(e) }); }
   }
   return view;
 }

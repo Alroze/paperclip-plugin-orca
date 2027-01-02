@@ -186,3 +186,76 @@ export async function transcriptUsage(workers: WorkerRow[], now: number, roots: 
   }
   return { usage: [...rows.values()], matched: new Set(files.keys()), partial };
 }
+
+/** 0.22.1: one Claude sub-agent of a worker, from its transcript and the .meta.json Claude Code writes beside it. */
+export interface SubagentInfo {
+  id: string; description: string | null; model: string | null;
+  /** Claude Code marks the sub-agent finished in its meta file. */
+  finished: boolean;
+  startedAt: number | null; lastAt: number | null;
+  requests: number; input: number; cached: number; output: number;
+  /** Its last text reply, unshortened (the views shorten and redact it). */
+  final: string | null;
+}
+
+const subCache = new Map<string, { stamp: string; info: SubagentInfo }>();
+function subagentInfo(path: string): SubagentInfo | null {
+  const meta = path.replace(/\.jsonl$/, '.meta.json');
+  try {
+    const s = statSync(path);
+    let m: any = null, ms = 'none';
+    try { const x = statSync(meta); ms = `${x.mtimeMs}:${x.size}`; m = json(readFileSync(meta, 'utf8')); } catch { /* no meta file */ }
+    const stamp = `${s.mtimeMs}:${s.size}|${ms}`;
+    const hit = subCache.get(path);
+    if (hit?.stamp === stamp) return hit.info;
+    const text = readFileSync(path, 'utf8');
+    let startedAt: number | null = null, lastAt: number | null = null, final: string | null = null;
+    for (const line of text.split('\n')) {
+      if (!line) continue;
+      const j = json(line);
+      const at = Date.parse(j?.timestamp);
+      if (Number.isFinite(at)) { if (startedAt === null) startedAt = at; lastAt = at; }
+      if (j?.type === 'assistant' && Array.isArray(j.message?.content)) {
+        const t = j.message.content.filter((c: any) => c?.type === 'text' && typeof c.text === 'string').map((c: any) => c.text).join('\n').trim();
+        if (t) final = t;
+      }
+    }
+    const usage = [...parseClaude(text).values()];
+    const info: SubagentInfo = {
+      id: path.split('/').pop()!.replace(/^agent-/, '').replace(/\.jsonl$/, ''),
+      description: typeof m?.description === 'string' ? m.description : null,
+      model: typeof m?.model === 'string' ? m.model : usage[0]?.model ?? null,
+      finished: m?.finished === true,
+      startedAt, lastAt,
+      requests: usage.length,
+      input: usage.reduce((a, e) => a + e.input + e.cacheWrite5m + e.cacheWrite1h, 0),
+      cached: usage.reduce((a, e) => a + e.cached, 0),
+      output: usage.reduce((a, e) => a + e.output, 0),
+      final,
+    };
+    if (subCache.size >= 2000) subCache.clear();
+    subCache.set(path, { stamp, info });
+    return info;
+  } catch { return null; }
+}
+
+/** The sub-agents of one Claude session file, oldest first. */
+export function subagentsIn(sessionPath: string): SubagentInfo[] {
+  const dir = join(sessionPath.slice(0, -'.jsonl'.length), 'subagents');
+  return list(dir).filter((f) => f.endsWith('.jsonl')).map((f) => subagentInfo(join(dir, f))).filter((x): x is SubagentInfo => x !== null)
+    .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+}
+
+/** Sub-agents per Claude worker (matched to its session file as for usage). Workers without any are left out. */
+export function workerSubagents(workers: WorkerRow[], roots: Roots = defaultRoots()): Map<string, SubagentInfo[]> {
+  const claude = workers.filter((w) => w.agentKind === 'claude' && w.worktree);
+  const dirs = new Map<string, Found[]>();
+  const files = matchSessions(claude, (w) => {
+    let found = dirs.get(w.worktree!);
+    if (!found) dirs.set(w.worktree!, (found = claudeSessions(roots.claude, w.worktree!)));
+    return found;
+  });
+  const out = new Map<string, SubagentInfo[]>();
+  for (const [id, path] of files) { const subs = subagentsIn(path); if (subs.length) out.set(id, subs); }
+  return out;
+}

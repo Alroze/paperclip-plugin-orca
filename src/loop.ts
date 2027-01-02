@@ -33,7 +33,7 @@ export interface LoopSpec {
   /** One line about that step: the checks result, or why it stopped. */
   note?: string;
   checkingAt: number | null;
-  /** 0.22.0: most sub-agents an implementation round may run in parallel, one per file group (1: work alone). */
+  /** 0.22.0: most sub-agents the launch asked for (loop.subagents); the lane or the plugin setting decides the rest. */
   subagents?: number;
 }
 
@@ -118,14 +118,19 @@ export function loopSection(l: LoopSpec): string {
     '```', l.checks, '```',
     `Also run the repository's own validators that its CI runs for the files you changed (for example migration or schema validators), so the pipeline does not reject what the checks let through.`,
     `Before you finish, go through the plan's "${BLOCK_LIST_MARK}" list (if it has one) and make sure each case is handled and has a test; an independent reviewer checks exactly those.`,
-    subagentSection(l),
     `Commit your work locally (do not push). When you finish, the plugin runs the same command; if it fails, a fresh session continues from your commits with the failing output.`,
   ].filter(Boolean).join('\n');
 }
 
+/** 0.22.1: sub-agents for a build round: the lane's own count, else the plugin setting, lowered (never raised) by the launch. */
+export function subagentsFor(s: { subagents: number; lanes: Record<string, { subagents?: number }[]> | null }, role: string, lane: number | null, asked?: number): number {
+  const own = lane !== null ? s.lanes?.[role]?.[lane - 1]?.subagents : undefined;
+  const cap = own ?? s.subagents;
+  return Math.max(1, Math.min(cap, asked ?? cap));
+}
+
 /** 0.22.0: how the round may split its work across sub-agents. Empty when it must work alone. */
-export function subagentSection(l: LoopSpec): string {
-  const n = l.subagents ?? 1;
+export function subagentSection(n: number): string {
   if (n < 2) return '';
   return [
     `### Sub-agents (up to ${n} at a time)`,

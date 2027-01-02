@@ -1,7 +1,7 @@
 // Pieces shared by the Orca tab (classic layout) and the Orca panel (task header, chat layout). Read only.
 import { useEffect, useRef } from 'react';
 import { useHostNavigation } from '@paperclipai/plugin-sdk/ui';
-import type { IssueOrcaView, OrcaWorkerView, ReviewLinkView } from '../issue-view.ts';
+import type { IssueOrcaView, OrcaWorkerView, ReviewLinkView, SubagentView } from '../issue-view.ts';
 
 export const REFRESH_MS = 20_000;
 export const duration = (ms: number): string => {
@@ -37,6 +37,26 @@ export function UsageCell({ w }: { w: OrcaWorkerView }) {
     {usd(u.billedCents !== '0.0000000' || u.notionalCents === '0.0000000' ? u.billedCents : u.notionalCents)}
     <span className="hint"> {u.notionalCents !== '0.0000000' ? 'API equivalent, ' : ''}{tokens(u.input + u.cached)} in, {tokens(u.output)} out{u.estimated ? ', estimated split' : ''}</span>
   </>;
+}
+
+const SUB_STATE: Record<SubagentView['state'], string> = { finished: 'finished', working: 'working', stopped: 'stopped without finishing' };
+
+/** 0.22.1: the Claude sub-agents a worker ran: task, model, state, tokens and a short final message. */
+export function SubagentList({ subs, label }: { subs: SubagentView[]; label: string }) {
+  return (
+    <ul className="subs" aria-label={label}>
+      {subs.map((x) => (
+        <li key={x.id}>
+          <span aria-hidden="true">↳ </span><strong>{x.description ?? 'sub-agent'}</strong>
+          {x.model && <> · <code>{x.model}</code></>}
+          {' · '}<span className={x.state === 'stopped' ? 'full' : undefined}>{SUB_STATE[x.state]}</span>
+          {x.lastAt !== null && <span className="hint"> {x.state === 'working' ? 'last activity' : ''} {clock(x.lastAt)}{x.startedAt !== null ? `, took ${duration(x.lastAt - x.startedAt)}` : ''}</span>}
+          <span className="hint"> · {tokens(x.input + x.cached)} in, {tokens(x.output)} out</span>
+          {x.final && <div className="hint" style={{ marginLeft: 16 }}>{x.final}</div>}
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 export function ModelCell({ w }: { w: { model: string | null; provider: string | null; agent: string | null } }) {
@@ -76,7 +96,7 @@ export function OrcaSections({ d, history, idp }: { d: IssueOrcaView; history: O
       {d.active.length === 0 ? <p className="muted">No worker is running for this task.</p> : (
         <div className="scroll" tabIndex={0}><table>
           <thead><tr><th scope="col">Purpose</th><th scope="col">Model</th><th scope="col" className="num">Lane</th><th scope="col">Started</th><th scope="col">Status</th><th scope="col">Worktree</th><th scope="col">Terminal</th><th scope="col">Usage</th></tr></thead>
-          <tbody>{d.active.map((w) => (
+          <tbody>{d.active.flatMap((w) => [
             <tr key={w.id}>
               <th scope="row" style={{ fontWeight: 500, color: 'var(--foreground)' }}>{w.roleLabel}</th>
               <td><ModelCell w={w} /></td>
@@ -86,7 +106,9 @@ export function OrcaSections({ d, history, idp }: { d: IssueOrcaView; history: O
               <td style={{ wordBreak: 'break-all' }}>{w.worktree ? <code>{w.worktree}</code> : '–'}</td>
               <td style={{ wordBreak: 'break-all' }}>{w.terminal ?? w.session ?? '–'}</td>
               <td><UsageCell w={w} /></td>
-            </tr>))}</tbody>
+            </tr>,
+            w.subagents?.length ? <tr key={`${w.id}-subs`}><td colSpan={8}><SubagentList subs={w.subagents} label={`Sub-agents of the ${w.roleLabel.toLowerCase()} worker`} /></td></tr> : null,
+            ])}</tbody>
         </table></div>
       )}
     </section>
@@ -95,7 +117,7 @@ export function OrcaSections({ d, history, idp }: { d: IssueOrcaView; history: O
       {history.length === 0 ? <p className="muted">No finished workers yet.</p> : (
         <div className="scroll" tabIndex={0}><table>
           <thead><tr><th scope="col">Purpose</th><th scope="col">Model</th><th scope="col">Started</th><th scope="col" className="num">Took</th><th scope="col">Outcome</th><th scope="col">Usage</th></tr></thead>
-          <tbody>{history.map((w) => (
+          <tbody>{history.flatMap((w) => [
             <tr key={w.id}>
               <th scope="row" style={{ fontWeight: 500, color: 'var(--foreground)' }}>{w.roleLabel}</th>
               <td><ModelCell w={w} /></td>
@@ -103,7 +125,9 @@ export function OrcaSections({ d, history, idp }: { d: IssueOrcaView; history: O
               <td className="num">{duration(w.durationMs)}</td>
               <td><span className={bad(w) ? 'full' : undefined}>{outcome(w)}</span></td>
               <td><UsageCell w={w} /></td>
-            </tr>))}</tbody>
+            </tr>,
+            w.subagents?.length ? <tr key={`${w.id}-subs`}><td colSpan={6}><SubagentList subs={w.subagents} label={`Sub-agents of the ${w.roleLabel.toLowerCase()} worker`} /></td></tr> : null,
+            ])}</tbody>
         </table></div>
       )}
     </section>

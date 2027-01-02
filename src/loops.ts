@@ -3,10 +3,14 @@
 import { PLAN_ROUNDS, planItems, readLoop, realFiles, type LoopSpec } from './loop.ts';
 import type { OrcaService } from './service.ts';
 import type { WorkerRow } from './store.ts';
+import { subagentView, type SubagentView } from './issue-view.ts';
+import { workerSubagents, type Roots } from './usage/transcripts.ts';
 
 export interface LoopStepView {
   workerId: string; phase: LoopSpec['phase']; round: number; planRound: number; purpose: string | null; model: string | null; provider: string | null;
   launchedAt: number; closedAt: number | null; state: LoopSpec['state']; outcome: string | null; note: string | null;
+  /** 0.22.1: Claude sub-agents of a build round. */
+  subagents?: SubagentView[];
 }
 export type LoopStatus = 'planning' | 'plan_review' | 'building' | 'checking' | 'in_review' | 'stopped' | 'launch_failed' | 'task_closed' | 'lost';
 export interface LoopView {
@@ -37,7 +41,7 @@ function statusOf(last: LoopStepView, spec: LoopSpec, reviewOpen: boolean): { st
   }
 }
 
-export async function loopsView(svc: OrcaService, companyId: string): Promise<LoopsView> {
+export async function loopsView(svc: OrcaService, companyId: string, roots?: Roots): Promise<LoopsView> {
   const now = svc.d.now();
   const files = svc.d.files ?? realFiles;
   const all = await svc.d.store.listWorkers(companyId);
@@ -69,6 +73,13 @@ export async function loopsView(svc: OrcaService, companyId: string): Promise<Lo
     loops.push({ key, issueIdentifier: lastRow.w.issueIdentifier, issueId: lastRow.w.issueId, worktree: lastRow.w.worktree, plan: lastRow.l.plan, checks: lastRow.l.checks,
       startedAt: g.rows[0]!.w.launchedAt, updatedAt, maxRounds: lastRow.l.maxRounds, round: lastRow.l.phase === 'build' ? lastRow.l.round : 0, status: st.status, statusText: st.text, planItems: items, steps });
   }
+  // Build rounds of Claude workers may run sub-agents (0.22.0); a failed read leaves the rest of the page as it is.
+  try {
+    const byId = new Map(all.map((w) => [w.id, w]));
+    const build = loops.flatMap((l) => l.steps).filter((s) => s.phase === 'build').map((s) => byId.get(s.workerId)!).filter(Boolean);
+    const subs = build.length ? workerSubagents(build, roots) : new Map();
+    for (const l of loops) for (const s of l.steps) { const x = subs.get(s.workerId); if (x) s.subagents = x.map((y: Parameters<typeof subagentView>[0]) => subagentView(y, now)); }
+  } catch (e) { svc.d.log.warn('sub-agent read failed', { error: String(e instanceof Error ? e.message : e).slice(0, 300) }); }
   const rank = (s: LoopStatus) => (['planning', 'plan_review', 'building', 'checking'].includes(s) ? 0 : s === 'stopped' || s === 'launch_failed' || s === 'lost' ? 1 : 2);
   loops.sort((a, b) => rank(a.status) - rank(b.status) || b.updatedAt - a.updatedAt);
   const counts = { running: 0, green: 0, stopped: 0 };

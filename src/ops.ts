@@ -12,7 +12,7 @@ import type { OrcaService, RunCtx, ToolOut, IssueInfo } from './service.ts';
 import type { WorkerRow, WorktreeRow } from './store.ts';
 import { Board, MAX_WAKES, WAIT_MS, queueAhead, queuedText, waitingByRole } from './waitlist.ts';
 import { age } from './service.ts';
-import { LOOP_STALE_MS, PLAN_DIR, PLAN_ROUNDS, checksLine, loopSection, planReviewBrief, planReviewed, nextRoundBrief, parseLoop, planBrief, approachBrief, detailBrief, hasApproach, planItems, readLoop, realChecks, realFiles, tail, type ChecksResult, type LoopSpec } from './loop.ts';
+import { LOOP_STALE_MS, PLAN_DIR, PLAN_ROUNDS, checksLine, loopSection, subagentSection, subagentsFor, planReviewBrief, planReviewed, nextRoundBrief, parseLoop, planBrief, approachBrief, detailBrief, hasApproach, planItems, readLoop, realChecks, realFiles, tail, type ChecksResult, type LoopSpec } from './loop.ts';
 
 const CLOSED = new Set(['done', 'cancelled']);
 const HOUR = 3_600_000;
@@ -366,7 +366,7 @@ export class Ops {
       if (purpose !== 'implement') return fail('loop is only for purpose "implement": plan first, then implementation rounds until the checks pass.');
       const l = parseLoop(p.loop, brief, t.issue.identifier);
       if ('error' in l) return fail(l.error);
-      loop = { ...l, subagents: Math.min(l.subagents ?? s.subagents, s.subagents) };
+      loop = l;
     } else if (purpose === 'implement' && s.requireLoop) {
       return fail('Implementation launches need loop: {checks: "<command that must pass in the worktree>"}. The plugin has a planning worker write the micro-task plan first, then runs implementation rounds until the checks pass; the brief is the specification. See the orca_worker_launch description.');
     }
@@ -485,7 +485,10 @@ export class Ops {
     if (busy) return fail(`A worker (${busy.orcaSessionId}) is still working in ${tree.path}. Wait for it, or use another worktree.`);
 
     const repoName = await this.repoName(cli, tree);
-    const full = needsNoSensitiveLine(s, agent, model) ? `${fullBrief}\n\n${NO_SENSITIVE_LINE}` : fullBrief;
+    // Sub-agents (0.22.1): the lane's own count, else the plugin setting; a launch may ask for fewer. Build rounds only.
+    const subs = loop && loop.phase === 'build' && purpose === 'implement' ? subagentsFor(s, role, lane, loop.subagents) : 1;
+    const withSubs = subs > 1 ? `${fullBrief}\n\n${subagentSection(subs)}` : fullBrief;
+    const full = needsNoSensitiveLine(s, agent, model) ? `${withSubs}\n\n${NO_SENSITIVE_LINE}` : withSubs;
     const w = blankWorker({ id: this.d.uuid(), companyId: run.companyId, issueId: t.issue.id, issueIdentifier: t.issue.identifier, agentId: run.agentId, runId: run.runId || null, source: 'launched',
       agentKind: agent, model, rule: ruleKey(rule), dataClass: data, worktree: tree.path, repo: repoName, launchedAt: now,
       purpose, provider: rule.provider, reviewsWorkerId: reviewed?.id ?? null, lane, autoReview, loop: loop ? JSON.stringify(loop) : null,

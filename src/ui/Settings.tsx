@@ -165,6 +165,11 @@ function RoleLanesCards({ s, set, say }: { s: Draft; set: (f: (d: Draft) => Draf
       <section className="card" aria-labelledby="orca-role-lanes">
         <h3 id="orca-role-lanes">Lanes per role</h3>
         <p className="hint">A lane is one worker at a time for one role. Each role has its own numbered lanes; the number is the preference order. A launch without a model gets the first free lane that fits (role, data rule, independence, daily limit). A model runs as many workers of a role as it has lanes in that role. A role with no lanes takes no launches.</p>
+        <label className="row" title="A build round splits the plan's file groups across this many sub-agents at most, each on its own copy of the worktree, then runs the checks once. A development lane may set its own number below.">
+          Sub-agents per build round <input type="number" min={1} max={8} step={1} style={{ width: 56 }} value={s.subagents ?? 1} aria-label="Sub-agents per build round (default for development lanes)"
+            onChange={(e) => set((d) => ({ ...d, subagents: Math.min(8, Math.max(1, Math.floor(Number(e.target.value)) || 1)) }))} />
+          <span className="hint">1 = the round works alone. Development lanes without their own number use this.</span>
+        </label>
         {s.lanes
           ? <>
               <p><strong>Per model, all roles:</strong> {totals.length ? totals.join(' · ') : 'no lanes yet'}</p>
@@ -200,8 +205,15 @@ function RoleLanesCards({ s, set, say }: { s: Draft; set: (f: (d: Draft) => Draf
                       {options.map((m) => <option key={entryKey(m)} value={entryKey(m)}>{label(entryKey(m))}</option>)}
                     </select>
                     <label className="row" style={{ gap: 4 }} title="Used only when no main lane's model may take the work (role, data, independence, daily limit). Busy main lanes do not open it.">
-                      <input type="checkbox" checked={!!l.backup} aria-describedby={`orca-backup-${r}`} onChange={(e) => patch(r, (x) => x.map((y, j) => (j === i ? (e.target.checked ? { ...y, backup: true } : { model: y.model }) : y)))} /> Backup
+                      <input type="checkbox" checked={!!l.backup} aria-describedby={`orca-backup-${r}`} onChange={(e) => patch(r, (x) => x.map((y, j) => (j === i ? (e.target.checked ? { ...y, backup: true } : (({ backup: _b, ...rest }) => rest)(y)) : y)))} /> Backup
                     </label>
+                    {r === 'implement' && (
+                      <label className="row" style={{ gap: 4 }} title={`Sub-agents a build round on this lane may run at once, one per file group of the plan. Empty: the plugin setting (${s.subagents ?? 1}).`}>
+                        Sub-agents
+                        <input type="number" min={1} max={8} step={1} style={{ width: 56 }} value={l.subagents ?? ''} placeholder={String(s.subagents ?? 1)} aria-label={`${ROLE_NAMES[r]} lane ${i + 1}: sub-agents`}
+                          onChange={(e) => { const v = Number(e.target.value); patch(r, (x) => x.map((y, j) => (j !== i ? y : e.target.value === '' || !Number.isInteger(v) || v < 1 || v > 8 ? (({ subagents: _s, ...rest }) => rest)(y) : { ...y, subagents: v }))); }} />
+                      </label>
+                    )}
                     <span className="row" style={{ marginLeft: 'auto' }}>
                       <button type="button" className="btn small" aria-label={`Move ${ROLE_NAMES[r]} lane ${i + 1} up`} disabled={i === 0} onClick={() => patch(r, (x) => { const a = [...x]; [a[i - 1], a[i]] = [a[i]!, a[i - 1]!]; return a; })}>↑</button>
                       <button type="button" className="btn small" aria-label={`Move ${ROLE_NAMES[r]} lane ${i + 1} down`} disabled={i === lanes.length - 1} onClick={() => patch(r, (x) => { const a = [...x]; [a[i + 1], a[i]] = [a[i]!, a[i + 1]!]; return a; })}>↓</button>

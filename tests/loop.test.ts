@@ -403,14 +403,15 @@ describe('sub-agents and the block list (0.22.0)', () => {
     assert.match((parseLoop({ checks: 'x', subagents: 1.5 }, 'b', 'A') as { error: string }).error, /subagents/);
   });
 
-  test('round brief: sub-agent section only above 1; validators and block list always', async () => {
-    const { loopSection } = await import('../src/loop.ts');
+  test('round brief: validators and block list always; the sub-agent section only above 1', async () => {
+    const { loopSection, subagentSection } = await import('../src/loop.ts');
     const base = parseLoop({ checks: 'pnpm test' }, 'spec', 'ALR-1') as never as Parameters<typeof loopSection>[0];
     const alone = loopSection(base);
     assert.doesNotMatch(alone, /Sub-agents/);
     assert.match(alone, /validators that its CI runs/);
     assert.match(alone, /### Would block/);
-    const three = loopSection({ ...base, subagents: 3 });
+    assert.equal(subagentSection(1), '');
+    const three = subagentSection(3);
     assert.match(three, /### Sub-agents \(up to 3 at a time\)/);
     assert.match(three, /isolated copy of this worktree/);
     assert.match(three, /run the checks yourself/);
@@ -454,5 +455,71 @@ describe('sub-agents and the block list (0.22.0)', () => {
     assert.ok(rounds.length >= 2, heads(h).join(' | '));
     assert.match(rounds.at(-1)!.prompt!, /round 2 of 3/);
     assert.match(rounds.at(-1)!.prompt!, /up to 3 at a time/);
+  });
+});
+
+describe('sub-agents per lane and sub-agent rows (0.22.1)', () => {
+  test('parseLanes keeps a lane count from 1 to 8; subagentsFor: lane, else setting, lowered by the launch', async () => {
+    const { parseLanes } = await import('../src/config.ts');
+    const { subagentsFor } = await import('../src/loop.ts');
+    const lanes = parseLanes({ implement: [{ model: 'claude:s', subagents: 4 }, { model: 'claude:s', subagents: 9 }, { model: 'claude:s' }] })!;
+    assert.deepEqual(lanes.implement.map((l) => l.subagents), [4, undefined, undefined]);
+    const s = { subagents: 2, lanes: lanes as never };
+    assert.equal(subagentsFor(s, 'implement', 1), 4, 'the lane beats the setting, also upwards');
+    assert.equal(subagentsFor(s, 'implement', 2), 2, 'no own count: the setting');
+    assert.equal(subagentsFor(s, 'implement', 1, 3), 3, 'a launch may lower it');
+    assert.equal(subagentsFor(s, 'implement', 3, 6), 2, 'never raise it');
+    assert.equal(subagentsFor({ subagents: 3, lanes: null }, 'implement', null), 3, 'no lanes: the setting');
+  });
+
+  test('launch: the brief carries the lane count; another lane falls back to the setting', async () => {
+    const lanes = (own?: number) => ({ implement: [{ model: 'claude:claude-haiku-5-5', ...(own ? { subagents: own } : {}) }], review: [], qa: [], security: [], plan: [], detail: [] }) as never;
+    const h = harness({ subagents: 1, lanes: lanes(3) });
+    reported(h);
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    const r = await launchLoop(h, { agent: 'claude', model: 'claude-haiku-5-5', autoReview: undefined });
+    assert.equal(r.error, undefined, r.error);
+    assert.match(h.orca.launched.at(-1)!.prompt!, /up to 3 at a time/);
+    const h2 = harness({ subagents: 2, lanes: lanes() });
+    reported(h2);
+    h2.loop.files.set(PLAN, OPEN_PLAN);
+    const r2 = await launchLoop(h2, { agent: 'claude', model: 'claude-haiku-5-5', autoReview: undefined });
+    assert.equal(r2.error, undefined, r2.error);
+    assert.match(h2.orca.launched.at(-1)!.prompt!, /up to 2 at a time/);
+  });
+
+  test('sub-agent reader: task, model, finished, tokens and final reply from the transcript and meta file', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { claudeDir, workerSubagents } = await import('../src/usage/transcripts.ts');
+    const { subagentView } = await import('../src/issue-view.ts');
+    const root = mkdtempSync(join(tmpdir(), 'orca-subs-'));
+    const wt = '/home/x/orca/workspaces/K/s5';
+    const launched = Date.parse('2027-01-02T10:00:00Z');
+    const dir = join(root, claudeDir(wt));
+    mkdirSync(join(dir, 'sess', 'subagents'), { recursive: true });
+    const line = (o: object) => JSON.stringify(o);
+    writeFileSync(join(dir, 'sess.jsonl'), line({ type: 'user', timestamp: '2027-01-02T10:00:05Z' }) + '\n');
+    const asst = (at: string, text: string, out: number) => line({ type: 'assistant', timestamp: at, message: { id: `m${out}`, model: 'claude-sonnet-5-6', content: [{ type: 'text', text }], usage: { input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: out } } });
+    writeFileSync(join(dir, 'sess', 'subagents', 'agent-a1.jsonl'), [line({ type: 'user', timestamp: '2027-01-02T10:01:00Z' }), asst('2027-01-02T10:02:00Z', 'working', 10), asst('2027-01-02T10:09:00Z', 'Done: [G2] tests pass, commit abc123. api_key=sk-abcdefghijklmnop', 20)].join('\n'));
+    writeFileSync(join(dir, 'sess', 'subagents', 'agent-a1.meta.json'), line({ description: '[G2] provider store tests', model: 'claude-sonnet-5-6', finished: true }));
+    writeFileSync(join(dir, 'sess', 'subagents', 'agent-a2.jsonl'), [line({ type: 'user', timestamp: '2027-01-02T10:01:30Z' }), asst('2027-01-02T10:03:00Z', 'halfway', 5)].join('\n'));
+    const w = worker() as never as Record<string, unknown>;
+    const row = { ...w, id: 'w1', agentKind: 'claude', worktree: wt, launchedAt: launched } as never;
+    const m = workerSubagents([row], { claude: root, codex: [] });
+    const subs = m.get('w1')!;
+    assert.equal(subs.length, 2);
+    assert.equal(subs[0]!.description, '[G2] provider store tests');
+    assert.equal(subs[0]!.finished, true);
+    assert.equal(subs[0]!.output, 30);
+    assert.equal(subs[0]!.cached, 2000);
+    const v1 = subagentView(subs[0]!, Date.parse('2027-01-02T10:10:00Z'));
+    assert.equal(v1.state, 'finished');
+    assert.match(v1.final!, /\[G2\] tests pass/);
+    assert.doesNotMatch(v1.final!, /sk-abcdefghijklmnop/, 'secrets are redacted');
+    assert.equal(subagentView(subs[1]!, Date.parse('2027-01-02T10:05:00Z')).state, 'working');
+    assert.equal(subagentView(subs[1]!, Date.parse('2027-01-02T10:30:00Z')).state, 'stopped');
+    assert.equal(workerSubagents([{ ...w, id: 'w2', agentKind: 'codex', worktree: wt, launchedAt: launched } as never], { claude: root, codex: [] }).size, 0, 'Claude workers only');
   });
 });
