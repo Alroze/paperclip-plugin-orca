@@ -6,6 +6,7 @@ import { NS } from './namespace.ts';
 import type { Progress } from './detect.ts';
 import type { Judged } from './policy.ts';
 import type { RoleLanes } from './config.ts';
+import type { AttestationRow, Head, SigningKey } from './attest.ts';
 
 export interface WatchRow {
   id: string; companyId: string; issueId: string; issueIdentifier: string; agentId: string; runId: string | null;
@@ -72,6 +73,15 @@ export interface Store {
   /** Newest first. */
   listCapacityChanges(companyId: string, limit: number): Promise<CapacityChangeRow[]>;
   lastCapacityChange(companyId: string, tool: string, target: string): Promise<CapacityChangeRow | null>;
+
+  // ---- signed reviews (0.24.0) ----
+  putReviewLaunch(companyId: string, workerId: string, head: Head, nowMs: number): Promise<void>;
+  getReviewLaunch(workerId: string): Promise<Head | null>;
+  /** False when the worker already has a record. */
+  insertAttestation(a: AttestationRow): Promise<boolean>;
+  listAttestations(companyId: string, o: { issueId?: string; sha?: string }): Promise<AttestationRow[]>;
+  /** The signing key; the first call stores `fresh` and returns it. */
+  signingKey(fresh: SigningKey, nowMs: number): Promise<SigningKey>;
 }
 
 /** Lanes and model caps set by the CEO tools; applied over the saved settings while baseHash still matches them. */
@@ -420,9 +430,36 @@ export class PgStore implements Store {
     const rows = await this.db.query(`SELECT * FROM ${NS}.capacity_change WHERE company_id=$1 AND tool=$2 AND target=$3 ORDER BY at DESC LIMIT 1`, [companyId, tool, target]);
     return rows[0] ? changeFromRow(rows[0]) : null;
   }
+  async putReviewLaunch(companyId: string, workerId: string, head: Head, nowMs: number): Promise<void> {
+    await this.db.execute(`INSERT INTO ${NS}.review_launch (worker_id,company_id,sha,clean,at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (worker_id) DO NOTHING`, [workerId, companyId, head.sha, head.clean, iso(nowMs)]);
+  }
+  async getReviewLaunch(workerId: string): Promise<Head | null> {
+    const r = (await this.db.query(`SELECT sha, clean FROM ${NS}.review_launch WHERE worker_id=$1::uuid`, [workerId]))[0];
+    return r ? { sha: String(r.sha), clean: Boolean(r.clean) } : null;
+  }
+  async insertAttestation(a: AttestationRow): Promise<boolean> {
+    const n = await this.db.execute(`INSERT INTO ${NS}.review_attestation (id,company_id,issue_id,issue_identifier,worker_id,purpose,verdict,sha,base,payload,signature,key_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (worker_id) DO NOTHING`,
+      [a.id, a.companyId, a.issueId, a.issueIdentifier, a.workerId, a.purpose, a.verdict, a.sha, a.base, a.payload, a.signature, a.keyId, iso(a.createdAt)]);
+    return n.rowCount > 0;
+  }
+  async listAttestations(companyId: string, o: { issueId?: string; sha?: string }): Promise<AttestationRow[]> {
+    const where = ['company_id=$1']; const vals: unknown[] = [companyId];
+    if (o.issueId) { vals.push(o.issueId); where.push(`issue_id=$${vals.length}::uuid`); }
+    if (o.sha) { vals.push(o.sha); where.push(`sha=$${vals.length}`); }
+    return (await this.db.query(`SELECT * FROM ${NS}.review_attestation WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT 200`, vals)).map((r) => ({
+      id: String(r.id), companyId: String(r.company_id), issueId: String(r.issue_id), issueIdentifier: String(r.issue_identifier), workerId: String(r.worker_id),
+      purpose: String(r.purpose), verdict: String(r.verdict) as 'PASS' | 'BLOCK', sha: String(r.sha), base: (r.base as string | null) ?? null,
+      payload: String(r.payload), signature: String(r.signature), keyId: String(r.key_id), createdAt: ms(r.created_at) ?? 0 }));
+  }
+  async signingKey(fresh: SigningKey, nowMs: number): Promise<SigningKey> {
+    await this.db.execute(`INSERT INTO ${NS}.signing_key (key_id,public_pem,private_pem,created_at) SELECT $1,$2,$3,$4 WHERE NOT EXISTS (SELECT 1 FROM ${NS}.signing_key)`, [fresh.keyId, fresh.publicPem, fresh.privatePem, iso(nowMs)]);
+    const r = (await this.db.query(`SELECT key_id, public_pem, private_pem FROM ${NS}.signing_key ORDER BY created_at LIMIT 1`, []))[0]!;
+    return { keyId: String(r.key_id), publicPem: String(r.public_pem), privatePem: String(r.private_pem) };
+  }
 }
 
 function changeFromRow(r: Record<string, unknown>): CapacityChangeRow {
   return { id: String(r.id), companyId: String(r.company_id), at: ms(r.at) ?? 0, agentId: String(r.agent_id), tool: String(r.tool), target: String(r.target), issueId: String(r.issue_id), issueIdentifier: String(r.issue_identifier),
     oldValue: String(r.old_value), newValue: String(r.new_value), reason: String(r.reason), previous: (r.previous as string | null) ?? null, commented: r.commented === true };
+
 }

@@ -12,6 +12,6 @@ test('the migration names exactly the derived schema', () => {
 
 test('the manifest declares only what the worker uses', () => {
   const m = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
-  assert.deepEqual(m.tools.map((t: { name: string }) => t.name), ['orca_watch_add', 'orca_watch_list', 'orca_watch_remove', 'orca_worktree_create', 'orca_worker_launch', 'orca_worker_read', 'orca_worker_send', 'orca_worker_close', 'orca_workers_list', 'orca_lanes', 'orca_worktree_remove', 'orca_capacity_status', 'orca_lanes_adjust']);
+  assert.deepEqual(m.tools.map((t: { name: string }) => t.name), ['orca_watch_add', 'orca_watch_list', 'orca_watch_remove', 'orca_worktree_create', 'orca_worker_launch', 'orca_worker_read', 'orca_worker_send', 'orca_worker_close', 'orca_workers_list', 'orca_review_lookup', 'orca_lanes', 'orca_worktree_remove', 'orca_capacity_status', 'orca_lanes_adjust']);
   assert.equal(m.jobs[0].schedule, '* * * * *');
 });

@@ -39,6 +39,10 @@ const utc = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T',
 const excerptCmd = (c: string) => (c.length > 200 ? `${c.slice(0, 200)}…` : c);
 
 /** State an internal (loop) launch carries: the loop spec of the new worker and the auto-review request to pass on. */
+/** 0.24.0: role lines for the QA and security workers launched with the review. */
+export const VERDICT_ROLE_QA = '# You are the QA reviewer for this change\nJudge it as QA: does it meet every requirement and acceptance criterion, do the tests prove it (including failure and edge cases), and does it behave as described? Report against the exact commit. Read-only apart from your report file.';
+export const VERDICT_ROLE_SECURITY = '# You are the security reviewer for this change\nJudge it for security: authorization and household scoping on every read and write, fail-closed paths, secrets and personal data (none in code, tests or logs), migrations and grants, input validation. If the repository has `docs/security-principles.md`, cite its principle numbers. Report against the exact commit. Read-only apart from your report file.';
+
 export interface LoopLaunch { loop: LoopSpec; autoReview: string | null }
 
 export class Ops {
@@ -143,7 +147,18 @@ export class Ops {
     const out = await this.launch({ task: w.issueIdentifier, worktree: w.worktree, brief: ar.brief, verify: ar.verify, data: w.dataClass === 'sensitive' ? 'sensitive' : 'code',
       purpose: 'review', reviews: w.sessionId ?? w.id }, run);
     if (out.error) return { launched: false, text: out.error };
-    return { launched: true, text: out.content ?? 'review launched' };
+    // 0.24.0: QA and security start now too, on the same commit, so the three verdicts run in parallel and get signed together.
+    const s = await this.d.settings(companyId);
+    const extra: string[] = [];
+    if (s.parallelVerdicts && w.loop) {
+      for (const purpose of ['qa', 'security'] as const) {
+        const role = purpose === 'qa' ? VERDICT_ROLE_QA : VERDICT_ROLE_SECURITY;
+        const o = await this.launch({ task: w.issueIdentifier, worktree: w.worktree, brief: `${role}\n\n${ar.brief}`, verify: ar.verify, data: w.dataClass === 'sensitive' ? 'sensitive' : 'code',
+          purpose, reviews: w.sessionId ?? w.id }, run);
+        extra.push(o.error ? `${purpose} did not start: ${o.error}` : `${purpose} launched`);
+      }
+    }
+    return { launched: true, text: [out.content ?? 'review launched', ...extra].join('\n') };
   }
 
   // ---- check loop (0.19.0) ---------------------------------------------------------------------------------------
@@ -206,7 +221,7 @@ export class Ops {
     const data = w.dataClass === 'sensitive' ? 'sensitive' : 'code';
     const verify = (w.watchId ? (await this.d.store.get(w.companyId, w.watchId))?.verify : null) ?? 'The check loop result: plan complete, checks green, then the independent review.';
     // Launches the next worker of the loop. The old worker's auto-review request moves to the new one.
-    const next = async (purpose: 'plan' | 'detail' | 'review' | 'implement', brief: string, spec: LoopSpec, reviews?: string, note?: string): Promise<string | null> => {
+    const next = async (purpose: 'plan' | 'detail' | 'review' | 'security' | 'implement', brief: string, spec: LoopSpec, reviews?: string, note?: string): Promise<string | null> => {
       // Claim the hand-off first, so a crash after the launch cannot start the same step twice.
       await done('next', note);
       const out = await this.launch({ task: w.issueIdentifier, worktree: w.worktree, brief, verify, data, purpose, ...(reviews ? { reviews } : {}) }, run, { loop: { ...spec, state: 'pending', checkingAt: null }, autoReview: w.autoReview });
@@ -316,6 +331,11 @@ export class Ops {
       return;
     }
     const why = !r.ok ? line : `checks pass but ${items.open} plan item${items.open === 1 ? ' is' : 's are'} still open in round ${l.round} of ${l.maxRounds}`;
+    const split = (await this.d.settings(w.companyId)).splitAtRound;
+    if (l.round < l.maxRounds && split > 0 && l.round + 1 >= split) {
+      await stop('Check loop stopped: split the slice', [`- ${why}. Round ${l.round + 1} would be needed, and slices that need ${split} or more build rounds are split instead (company policy, 4-hour slices).`, !r.ok ? ['```', tail(r.output, 1500), '```'].join('\n') : `- Open items remain in \`${l.plan}\`.`, `Split the remaining work into smaller slices with their own plans, or fix the brief or the plan if it is wrong, then launch again. The commits so far are kept.`]);
+      return;
+    }
     if (l.round < l.maxRounds) {
       const spec: LoopSpec = { ...l, round: l.round + 1, lastOpen: r.ok ? items.open : undefined, lastTree: r.ok && tree ? tree : undefined };
       const brief = r.ok
@@ -504,6 +524,11 @@ export class Ops {
       // The task whose work this worker judges, when it is another task: its assignee is woken when this task is done (handoff.ts).
       reviewsIssueId: found?.judgedIssueId && found.judgedIssueId !== t.issue.id ? found.judgedIssueId : null });
     await this.d.store.insertWorker(w);
+    // Signed reviews (0.24.0): the commit the judging worker starts from.
+    if (judges) {
+      try { const h = await this.d.git(s).head?.(tree.path); if (h) await this.d.store.putReviewLaunch(run.companyId, w.id, h, now); }
+      catch (e) { this.d.log.warn('could not record the review launch commit', { worktree: tree.path, error: err(e) }); }
+    }
     let launched;
     try { launched = await cli.launch({ agent, model, worktree: tree.path, prompt: full }); }
     catch (e) {

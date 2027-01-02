@@ -5,6 +5,8 @@ import { JUDGING, reportBlock, reportPath } from './report.ts';
 import type { Settings } from './config.ts';
 import type { OrcaCli } from './cli.ts';
 import type { Git } from './git.ts';
+import type { WorkerRow } from './store.ts';
+import { REQUIRED_SIGNED, verifyRow, allPass, attestationLine, checkAttestation, newKey, reportHash, signPayload, type AttestationPayload, type SigningKey } from './attest.ts';
 import { afterWake, armRewake, decideRewake, type Rewake, type SeenComment } from './rewake.ts';
 import { isActingAgentGone } from './acting.ts';
 import { Ops } from './ops.ts';
@@ -278,6 +280,7 @@ export class OrcaService {
       throw e;
     }
     await this.ops.onWatchEnded(w.id, decision.outcome);
+    await this.announceAllPass();
     // Auto-review (0.14.0): a finished implementation that asked for it gets its review launched now. The assignee is woken
     // when that review finishes, not now, which saves a run that would only launch it. If the review cannot start, say why and wake.
     if (decision.outcome === 'finished') {
@@ -372,6 +375,77 @@ export class OrcaService {
   }
 
   /** Report blocks of this watch's open review, QA and security workers whose report file exists and is not empty. */
+  /** orca_review_lookup (0.24.0): the signed reviews of a task, for one commit or all. The plugin's records are the only ones that count. */
+  async reviewLookup(params: unknown, run: RunCtx): Promise<ToolOut> {
+    const p = (params ?? {}) as Record<string, unknown>;
+    const task = str(p.task); const sha = str(p.sha).toLowerCase();
+    if (!task) return fail('task is required (identifier such as ALR-123, or id).');
+    if (sha && !/^[0-9a-f]{40}$/.test(sha)) return fail('sha must be the full 40-character commit hash.');
+    const issue = await this.d.issues.get(task, run.companyId);
+    if (!issue) return fail(`Task ${task} not found or not visible.`);
+    const k = await this.key();
+    const rows = await this.d.store.listAttestations(run.companyId, { issueId: issue.id, ...(sha ? { sha } : {}) });
+    const list = rows.map((r) => { const pl = JSON.parse(r.payload) as AttestationPayload; return { purpose: r.purpose, verdict: r.verdict, sha: r.sha, base: r.base, workerId: r.workerId, model: pl.model, provider: pl.provider, at: pl.at, keyId: r.keyId, signatureValid: r.keyId === k.keyId && verifyRow(r, k.publicPem) }; });
+    const valid = list.filter((x) => x.signatureValid);
+    const bySha = new Map<string, typeof valid>();
+    for (const x of valid) bySha.set(x.sha, [...(bySha.get(x.sha) ?? []), x]);
+    const lines = [...bySha].map(([c, xs]) => {
+      const latest = REQUIRED_SIGNED.map((role) => { const y = xs.filter((x) => x.purpose === role).sort((a, b) => b.at.localeCompare(a.at))[0]; return `${role} ${y ? y.verdict : 'missing'}`; });
+      const all = allPass(xs.map((x) => ({ purpose: x.purpose, verdict: x.verdict, createdAt: Date.parse(x.at) })));
+      return `- \`${c}\`: ${latest.join(', ')}${all ? ' (all three signed PASS)' : ''}`;
+    });
+    const bad = list.length - valid.length;
+    const content = [
+      `Signed reviews for ${issue.identifier}${sha ? ` at \`${sha}\`` : ''}: ${valid.length} valid record${valid.length === 1 ? '' : 's'}${bad ? `, ${bad} with an invalid signature (ignore them)` : ''}.`,
+      ...lines,
+      valid.length ? 'Only these records count, and only for the exact commit. Any new commit needs new signed reviews.' : 'No signed review: this commit has not been reviewed in a way agents can rely on.',
+    ].join('\n');
+    return { content, data: { task: issue.identifier, sha: sha || null, keyId: k.keyId, publicKey: k.publicPem, records: list } };
+  }
+
+  private signing: SigningKey | null = null;
+  private async key(): Promise<SigningKey> { return (this.signing ??= await this.d.store.signingKey(newKey(), this.d.now())); }
+  /** Tasks and commits that got a new signed record in this tick, checked for "all three signed PASS" after the comment is posted. */
+  private freshSigned = new Map<string, { companyId: string; issueId: string; sha: string; agentId: string }>();
+
+  /** Signs a judging worker's report when its commit matched at launch, at finish and in the report (0.24.0). Returns the line to post. */
+  private async attest(x: WorkerRow, text: string, head: { sha: string; clean: boolean } | null): Promise<string> {
+    const { store } = this.d;
+    const chk = checkAttestation(await store.getReviewLaunch(x.id), head, text);
+    if (!chk.ok) return `**Not signed:** ${chk.reason}. This review is not a signed record, so agents can't rely on it; relaunch it on a clean, committed worktree.`;
+    const issueId = x.reviewsIssueId ?? x.issueId;
+    const existing = (await store.listAttestations(x.companyId, { issueId, sha: chk.sha })).find((r) => r.workerId === x.id);
+    const k = await this.key();
+    if (existing) return attestationLine(JSON.parse(existing.payload) as AttestationPayload, existing.keyId, existing.signature);
+    let task = x.issueIdentifier;
+    if (x.reviewsIssueId) { try { task = (await this.d.issues.get(x.reviewsIssueId, x.companyId, { actingAgentId: x.agentId }))?.identifier ?? task; } catch { /* keep */ } }
+    const now = this.d.now();
+    const p: AttestationPayload = { v: 1, company: x.companyId, issueId, task, workerId: x.id, purpose: x.purpose!, verdict: chk.verdict, sha: chk.sha, base: chk.base,
+      agentKind: x.agentKind, model: x.model, provider: x.provider, report: reportHash(text), at: new Date(now).toISOString() };
+    const signature = signPayload(p, k);
+    await store.insertAttestation({ id: this.d.uuid(), companyId: x.companyId, issueId, issueIdentifier: task, workerId: x.id, purpose: p.purpose, verdict: p.verdict, sha: p.sha, base: p.base,
+      payload: JSON.stringify(p, Object.keys(p).sort()), signature, keyId: k.keyId, createdAt: now });
+    this.freshSigned.set(`${issueId}|${p.sha}`, { companyId: x.companyId, issueId, sha: p.sha, agentId: x.agentId });
+    return attestationLine(p, k.keyId, signature);
+  }
+
+  /** After a comment: a commit that now has a signed PASS from review, QA and security gets one note and a wake for the task's assignee. */
+  private async announceAllPass(): Promise<void> {
+    const { store, issues } = this.d;
+    for (const [k, v] of [...this.freshSigned]) {
+      this.freshSigned.delete(k);
+      try {
+        const rows = await store.listAttestations(v.companyId, { issueId: v.issueId, sha: v.sha });
+        if (!allPass(rows)) continue;
+        const issue = await issues.get(v.issueId, v.companyId, { actingAgentId: v.agentId });
+        if (!issue) continue;
+        const acting = issue.assigneeAgentId ? { actingAgentId: issue.assigneeAgentId } : {};
+        await issues.comment(issue.id, `**All three reviews signed PASS** (automated Orca bridge) for commit \`${v.sha}\`: review, QA and security. Push exactly this commit and continue the flow. A new commit needs new signed reviews; check with \`orca_review_lookup\`.`, v.companyId, acting);
+        await issues.wake(issue.id, v.companyId, { reason: 'orca_signed_pass_all', idempotencyKey: `orca-signed:${v.issueId}:${v.sha}`, ...acting });
+      } catch (e) { this.d.log.warn('all-pass note failed', { task: v.issueId, error: String(e instanceof Error ? e.message : e).slice(0, 200) }); }
+    }
+  }
+
   private async reports(w: WatchRow, d: Extract<Decision, { kind: 'hit' }>, s?: Settings): Promise<string[]> {
     try {
       const files = this.d.files ?? realFiles;
@@ -383,7 +457,8 @@ export class OrcaService {
         if (!text || !text.trim()) continue;
         const git = s ? this.d.git(s) : null;
         const head = git?.head ? await git.head(x.worktree!).catch(() => null) : null;
-        out.push(reportBlock(x.sessionId ?? d.rows[0]?.orcaSessionId ?? x.id, rel, text, head));
+        const signed = await this.attest(x, text, head).catch((e) => `**Not signed:** the record could not be written (${String(e instanceof Error ? e.message : e).slice(0, 120)}).`);
+        out.push(`${reportBlock(x.sessionId ?? d.rows[0]?.orcaSessionId ?? x.id, rel, text, head)}\n\n${signed}`);
       }
       return out;
     } catch (e) {

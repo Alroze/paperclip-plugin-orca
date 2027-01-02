@@ -87,6 +87,10 @@ export interface Settings {
   requireLoop: boolean;
   /** 0.22.0: most sub-agents one implementation round may run in parallel (one per file group of the plan). 1: work alone. */
   subagents: number;
+  /** 0.24.0: a check loop that would need this build round stops and asks to split the slice; 0 = off. */
+  splitAtRound: number;
+  /** 0.24.0: when a check loop with an auto-review passes, QA and security are launched with the review, on the same commit. */
+  parallelVerdicts: boolean;
 }
 /** Bounds the CEO capacity tools (orca_lanes_adjust, agent_runs_adjust) must stay inside. */
 export interface CapacitySettings {
@@ -181,6 +185,8 @@ export const DEFAULTS: Settings = {
   capacity: CAPACITY_DEFAULTS,
   requireLoop: false,
   subagents: 1,
+  splitAtRound: 3,
+  parallelVerdicts: true,
 };
 
 // ---- parsing ----------------------------------------------------------------------------------------------------
@@ -327,6 +333,8 @@ export function parseSettings(raw: unknown): Settings {
     capacity: parseCapacity(r),
     requireLoop: bool(r.requireLoop, DEFAULTS.requireLoop),
     subagents: int(r.subagents, DEFAULTS.subagents, 1, 8),
+    splitAtRound: int(r.splitAtRound, DEFAULTS.splitAtRound, 0, 10),
+    parallelVerdicts: bool(r.parallelVerdicts, DEFAULTS.parallelVerdicts),
   };
 }
 

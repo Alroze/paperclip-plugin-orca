@@ -108,6 +108,7 @@ export function register(ctx: PluginContext, svc: OrcaService, store: UsageStore
   ctx.tools.register('orca_worker_close', decl('orca_worker_close'), (p, run) => ops.close(p, run));
   ctx.tools.register('orca_workers_list', decl('orca_workers_list'), (p, run) => ops.workersList(p, run));
   ctx.tools.register('orca_lanes', decl('orca_lanes'), (p, run) => ops.lanes(p, run));
+  ctx.tools.register('orca_review_lookup', decl('orca_review_lookup'), (p, run) => svc.reviewLookup(p, run));
   ctx.tools.register('orca_worktree_remove', decl('orca_worktree_remove'), (p, run) => ops.worktreeRemove(p, run));
   // CEO capacity tools (0.13.0). agent_runs_adjust is implemented in capacity-tools.ts but not registered: the host has no capability to write it.
   ctx.tools.register('orca_capacity_status', decl('orca_capacity_status'), (p, run) => svc.capacity.status(p, run));

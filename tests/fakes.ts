@@ -6,6 +6,7 @@ import { OrcaService, type Deps, type IssueInfo, type RunCtx } from '../src/serv
 import type { CapacityChangeRow, CapacityOverlay, NewWaiter, NewWatch, Store, WaiterRow, WatchRow, WorkerPatch, WorkerQuery, WorkerRow, WorktreeRow } from '../src/store.ts';
 import type { OrcaCli, TerminalRow, WorktreeRow as OrcaWorktree } from '../src/cli.ts';
 import type { Git } from '../src/git.ts';
+import type { AttestationRow, Head, SigningKey } from '../src/attest.ts';
 
 export const COMPANY = '11111111-1111-4111-8111-111111111111';
 export const OTHER_COMPANY = '22222222-2222-4222-8222-222222222222';
@@ -115,6 +116,12 @@ export class MemStore implements Store {
     return true;
   }
   async insertCapacityChange(c: CapacityChangeRow) { this.changes.push({ ...c }); }
+  launches = new Map<string, Head>(); attestations: AttestationRow[] = []; key: SigningKey | null = null;
+  async putReviewLaunch(_c: string, workerId: string, head: Head) { if (!this.launches.has(workerId)) this.launches.set(workerId, { ...head }); }
+  async getReviewLaunch(workerId: string) { return this.launches.get(workerId) ?? null; }
+  async insertAttestation(a: AttestationRow) { if (this.attestations.some((x) => x.workerId === a.workerId)) return false; this.attestations.push({ ...a }); return true; }
+  async listAttestations(companyId: string, o: { issueId?: string; sha?: string }) { return this.attestations.filter((a) => a.companyId === companyId && (!o.issueId || a.issueId === o.issueId) && (!o.sha || a.sha === o.sha)).sort((a, b) => b.createdAt - a.createdAt); }
+  async signingKey(fresh: SigningKey) { this.key ??= fresh; return this.key; }
   async markCapacityCommented(id: string) { const c = this.changes.find((x) => x.id === id); if (c) c.commented = true; }
   async listCapacityChanges(companyId: string, limit: number) { return this.changes.filter((c) => c.companyId === companyId).sort((a, b) => b.at - a.at).slice(0, limit); }
   async lastCapacityChange(companyId: string, tool: string, target: string) { return this.changes.filter((c) => c.companyId === companyId && c.tool === tool && c.target === target).sort((a, b) => b.at - a.at)[0] ?? null; }

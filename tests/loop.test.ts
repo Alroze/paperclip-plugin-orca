@@ -546,3 +546,53 @@ describe('0.23.0: break it yourself, named attack cases, evidence table', () => 
     assert.match(pr, /The bar does not change/);
   });
 });
+
+describe('0.24.0: split at round 3, verdicts in parallel', () => {
+  test('a loop that would need a third build round stops and asks to split the slice', async () => {
+    const h = harness();
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    reported(h);
+    await launchLoop(h, { loop: { checks: 'pnpm test parser', maxRounds: 4 } });
+    h.loop.results = [RED];
+    await finish(h);
+    assert.ok(heads(h).some((x) => /round 1 not done/.test(x)), heads(h).join(' | '));
+    await finish(h);
+    assert.ok(heads(h).includes('Check loop stopped: split the slice'), heads(h).join(' | '));
+    assert.equal(h.store.workers.filter((w) => w.purpose === 'implement').length, 2, 'no third round');
+  });
+
+  test('splitAtRound 0 keeps the old behaviour', async () => {
+    const h = harness({ splitAtRound: 0 });
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    reported(h);
+    await launchLoop(h, { loop: { checks: 'pnpm test parser', maxRounds: 3 } });
+    h.loop.results = [RED];
+    await finish(h); await finish(h);
+    assert.equal(h.store.workers.filter((w) => w.purpose === 'implement').length, 3);
+  });
+
+  test('a green loop launches review, QA and security together on the same worktree', async () => {
+    const h = harness();
+    h.loop.files.set(PLAN, OPEN_PLAN);
+    reported(h);
+    await launchLoop(h);
+    h.loop.files.set(PLAN, DONE_PLAN);
+    h.loop.results = [GREEN];
+    await finish(h);
+    assert.ok(heads(h).includes('Check loop finished'), heads(h).join(' | '));
+    const judges = h.store.workers.filter((w) => ['review', 'qa', 'security'].includes(w.purpose ?? ''));
+    assert.deepEqual(judges.map((w) => w.purpose).sort(), ['qa', 'review', 'security']);
+    assert.ok(judges.every((w) => w.worktree === WORKTREE));
+    const prompts = h.orca.launched.slice(-3).map((x) => x.prompt ?? '');
+    assert.ok(prompts.some((p) => /You are the QA reviewer/.test(p)));
+    assert.ok(prompts.some((p) => /You are the security reviewer/.test(p)));
+  });
+});
+
+test('0.24.0: the plan review carries the security check of the "Would block" list', async () => {
+  const { planReviewBrief } = await import('../src/loop.ts');
+  const pr = planReviewBrief(parseLoop({ checks: 'pnpm test' }, 'spec', 'ALR-1') as never as Parameters<typeof planReviewBrief>[0]);
+  assert.match(pr, /Security check \(0\.24\.0\)/);
+  assert.match(pr, /fail closed/);
+  assert.ok(pr.indexOf('Security check') < pr.indexOf('6. Do not change any other file'));
+});

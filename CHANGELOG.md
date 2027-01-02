@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.24.0
+
+- **Signed reviews bound to the commit.** When a review, QA or security worker launches, the plugin records the worktree commit. When it finishes, the plugin compares three things: that commit, the commit at finish, and the commit the report names (`Reviewed: <sha> on <base>`). It also checks that nothing was uncommitted. If all match, it signs a record with its own Ed25519 key: verdict, commit, base, worker, model, provider, role and a hash of the report file. The record is posted on the task ("Signed review"). On a mismatch the comment says "Not signed" and why. Records live in `review_attestation`; the key is created on first use in `signing_key`.
+- **`orca_review_lookup`** (new tool, read only): the signed records of a task, for one commit or all, with the signature checked. Agents rely on these, never on comment text. A verdict counts only for its exact commit; any new commit needs new signed reviews.
+- **All three signed PASS.** When review, QA and security all have a signed PASS on the same commit, the plugin posts one note and wakes the assignee to push exactly that commit.
+- **Verdicts in parallel.** When a check loop with an auto-review passes, QA and security launch together with the review, on the same worktree and commit (`parallelVerdicts`, default on).
+- **Split at round 3.** A check loop that would need a third build round stops with "split the slice" instead (`splitAtRound`, default 3, 0 = off). The commits so far are kept.
+- **Security check in plan review.** The plan reviewer also checks the "Would block" list for authorization, fail-closed paths, secrets and personal data, and migrations and grants. It stays on review lanes. On security lanes it would always fall back to Claude Sonnet, because no implementer exists yet at plan time.
+- **Limit:** the signing key is in the plugin's database, and agents on this host run as the same Unix user. The signature proves a record came from the plugin rather than from comment text. It does not protect against a deliberate database write.
+
 ## 0.23.1
 
 - **Wake again when a result was not collected.** When a worker's result arrives while the assignee still has a run open on the task, Paperclip merges the wake into that run, which often ends without reading it. Nothing then woke the assignee until a backstop: 253 merged wakes in the 3 days before this release, and a quarter waited over 2.5 hours. The plugin now checks 10, 20, 40 and 80 minutes after "Orca worker finished" or "Orca worker produced no result". While the assignee has not commented, changed the task's status or launched a new worker, the plugin wakes it again (reason `orca_result_not_collected`). It stops at once when the task was reassigned or closed, or when its comments can't be read (private tasks). It only shortens waiting; the flow and the review bar are unchanged. Pending checks are kept in memory, so after a plugin restart the monitor backstop still applies.

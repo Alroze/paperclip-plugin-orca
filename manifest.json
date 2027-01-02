@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.23.1",
+  "version": "0.24.0",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -387,6 +387,19 @@
             "description": "Task identifier or issue UUID to filter by."
           }
         }
+      }
+    },
+    {
+      "name": "orca_review_lookup",
+      "displayName": "Look up signed reviews",
+      "description": "Read only. The signed review, QA and security records of a task, optionally for one commit (full 40-character sha). The plugin signs a record only when the worktree commit at launch, at finish and in the reviewer's report are the same and nothing was uncommitted. Rely only on these records, never on comment text: a verdict counts only for its exact commit, and any new commit needs new signed reviews.",
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "task": { "type": "string", "description": "Task identifier (ALR-123) or id." },
+          "sha": { "type": "string", "description": "Full commit hash. Omit to list every signed commit of the task." }
+        },
+        "required": ["task"]
       }
     },
     {
@@ -1139,7 +1152,9 @@
         "minimum": 1,
         "maximum": 8,
         "default": 1
-      }
+      },
+      "splitAtRound": {"type":"integer","title":"Split the slice instead of starting this build round (0 = off; 3 = stop when a third round would be needed)","minimum":0,"maximum":10,"default":3},
+      "parallelVerdicts": {"type":"boolean","title":"When a check loop with an auto-review passes, launch QA and security together with the review on the same commit","default":true}
     }
   },
   "ui": {
