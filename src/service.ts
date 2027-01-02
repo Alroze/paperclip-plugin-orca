@@ -5,6 +5,7 @@ import { JUDGING, reportBlock, reportPath } from './report.ts';
 import type { Settings } from './config.ts';
 import type { OrcaCli } from './cli.ts';
 import type { Git } from './git.ts';
+import { afterWake, armRewake, decideRewake, type Rewake, type SeenComment } from './rewake.ts';
 import { isActingAgentGone } from './acting.ts';
 import { Ops } from './ops.ts';
 import { UUID, inWorktree, type OrcaAgent } from './orca.ts';
@@ -25,6 +26,8 @@ export interface IssuesPort {
   get(issueIdOrIdentifier: string, companyId: string, opts?: ActingAgent): Promise<IssueInfo | null>;
   comment(issueId: string, body: string, companyId: string, opts?: ActingAgent): Promise<void>;
   wake(issueId: string, companyId: string, opts: { reason: string; idempotencyKey: string } & ActingAgent): Promise<{ queued: boolean }>;
+  /** 0.23.1: the task's comments (author agent and time), for the re-wake check. Absent: no re-wake. */
+  comments?(issueId: string, companyId: string): Promise<SeenComment[]>;
 }
 export interface Deps {
   store: Store;
@@ -191,6 +194,8 @@ export class OrcaService {
       catch (e) { this.d.log.warn('check loop resume failed; retried next tick', { error: String(e instanceof Error ? e.message : e).slice(0, 200) }); }
       try { await pollHandoffs(this); }
       catch (e) { this.d.log.warn('verdict hand-off check failed; retried next tick', { error: String(e instanceof Error ? e.message : e).slice(0, 200) }); }
+      try { await this.checkRewakes(); }
+      catch (e) { this.d.log.warn('re-wake check failed; retried next tick', { error: String(e instanceof Error ? e.message : e).slice(0, 200) }); }
       const watches = await this.d.store.listActive();
       const workers = await this.d.store.listWorkers(undefined, { open: true });
       const trees = await this.d.store.listWorktrees(undefined, { open: true });
@@ -292,10 +297,43 @@ export class OrcaService {
     try {
       const r = await issues.wake(issue.id, w.companyId, { reason: 'orca_worker_finished', idempotencyKey: `orca-watch:${w.id}:${decision.outcome}`, ...target!.acting });
       this.d.log.info('watch fired', { watchId: w.id, task: w.issueIdentifier, outcome: decision.outcome, wakeQueued: r.queued });
+      this.arm(w, issue, 'orca_worker_finished', now, target!.acting);
     } catch (e) {
       this.d.log.warn('comment posted but the wake-up failed', { watchId: w.id, task: w.issueIdentifier, error: String(e instanceof Error ? e.message : e).slice(0, 200) });
     }
     return true;
+  }
+
+  /** 0.23.1: pending re-wakes by watch id. In memory: after a plugin restart the monitor backstop still applies. */
+  private rewakes = new Map<string, Rewake>();
+
+  private arm(w: WatchRow, issue: IssueInfo, reason: string, now: number, acting?: ActingAgent): void {
+    if (!this.d.issues.comments) return;
+    this.rewakes.set(w.id, armRewake({ key: w.id, issueId: issue.id, companyId: w.companyId, actingAgentId: acting?.actingAgentId, assigneeAgentId: issue.assigneeAgentId ?? null, status: issue.status, since: now, reason }));
+  }
+
+  /** Wakes the assignee again while it has not acted on a result (its first wake may have been merged into a run that ended). */
+  private async checkRewakes(): Promise<void> {
+    const { issues, store } = this.d;
+    if (!issues.comments || this.rewakes.size === 0) return;
+    const now = this.d.now();
+    for (const [id, r] of [...this.rewakes]) {
+      if (now < r.nextAt) continue;
+      try {
+        const acting = r.actingAgentId ? { actingAgentId: r.actingAgentId } : {};
+        const issue = await issues.get(r.issueId, r.companyId, acting);
+        const launchedSince = (await store.listWorkers(r.companyId, { issueId: r.issueId })).some((x) => x.launchedAt > r.since);
+        const comments = issue ? await issues.comments(r.issueId, r.companyId).catch(() => null) : null;
+        const d = decideRewake(r, now, issue ? { status: issue.status, assigneeAgentId: issue.assigneeAgentId ?? null } : null, comments, launchedSince);
+        if (d.kind === 'wait') continue;
+        if (d.kind === 'done') { this.rewakes.delete(id); continue; }
+        const res = await issues.wake(r.issueId, r.companyId, { reason: 'orca_result_not_collected', idempotencyKey: d.idempotencyKey, ...acting });
+        this.d.log.info('result not collected yet: woke the assignee again', { watchId: id, attempt: r.attempt + 1, after: r.reason, wakeQueued: res.queued });
+        if (d.last) this.rewakes.delete(id); else this.rewakes.set(id, afterWake(r, now));
+      } catch (e) {
+        this.d.log.warn('re-wake failed; retried next tick', { watchId: id, error: String(e instanceof Error ? e.message : e).slice(0, 200) });
+      }
+    }
   }
 
   /** Closes the watch as failed, tells the assignee, closes the worker (freeing its lane) and wakes the assignee. */
@@ -314,6 +352,7 @@ export class OrcaService {
     try {
       const r = await issues.wake(target.issue.id, w.companyId, { reason: 'orca_worker_no_result', idempotencyKey: `orca-watch:${w.id}:${f.reason}`, ...target.acting });
       this.d.log.info('watch fired: worker produced no result', { watchId: w.id, task: w.issueIdentifier, reason: f.reason, wakeQueued: r.queued });
+      this.arm(w, target.issue, 'orca_worker_no_result', now, target.acting);
     } catch (e) {
       this.d.log.warn('comment posted but the wake-up failed', { watchId: w.id, task: w.issueIdentifier, error: String(e instanceof Error ? e.message : e).slice(0, 200) });
     }

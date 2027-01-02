@@ -1,7 +1,7 @@
 {
   "id": "mzaferyahsi.orca",
   "apiVersion": 1,
-  "version": "0.23.0",
+  "version": "0.23.1",
   "displayName": "Orca bridge",
   "description": "Wakes the assignee of a task when an Orca coding worker finishes, needs attention or closes. Replaces polling monitors.",
   "author": "mzaferyahsi",
@@ -12,6 +12,7 @@
     "agent.tools.register",
     "jobs.schedule",
     "issues.read",
+    "issue.comments.read",
     "agents.read",
     "issue.comments.create",
     "issues.wakeup",

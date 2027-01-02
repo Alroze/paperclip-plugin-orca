@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.23.1
+
+- **Wake again when a result was not collected.** When a worker's result arrives while the assignee still has a run open on the task, Paperclip merges the wake into that run, which often ends without reading it. Nothing then woke the assignee until a backstop: 253 merged wakes in the 3 days before this release, and a quarter waited over 2.5 hours. The plugin now checks 10, 20, 40 and 80 minutes after "Orca worker finished" or "Orca worker produced no result". While the assignee has not commented, changed the task's status or launched a new worker, the plugin wakes it again (reason `orca_result_not_collected`). It stops at once when the task was reassigned or closed, or when its comments can't be read (private tasks). It only shortens waiting; the flow and the review bar are unchanged. Pending checks are kept in memory, so after a plugin restart the monitor backstop still applies.
+- **New capability `issue.comments.read`** (read only), used for that check. Approved by the user on 2 Jan 2027.
+
 ## 0.23.0
 
 - **Builders try to break their own change.** Every build round's brief now asks the builder, after the checks pass, to attack each "Would block" case with the input or state it names, to break the code once on purpose and confirm a test fails, and to reread the whole diff against the base as an outsider would (out-of-plan changes, leftover debug lines, real-looking personal data or secrets in tests or logs). It is the builder's own check and never a verdict; the independent review is unchanged. The idea comes from PathGuided's Modulator; the tool itself is not installed.

@@ -27,6 +27,7 @@ interface ActingIssues {
   get(issueId: string, companyId: string, options?: ActingAgent): ReturnType<PluginContext['issues']['get']>;
   createComment(issueId: string, body: string, companyId: string, options?: ActingAgent): ReturnType<PluginContext['issues']['createComment']>;
   requestWakeup(issueId: string, companyId: string, options?: Parameters<PluginContext['issues']['requestWakeup']>[2] & ActingAgent): ReturnType<PluginContext['issues']['requestWakeup']>;
+  listComments: PluginContext['issues']['listComments'];
 }
 
 export function depsFor(raw: PluginContext): Deps {
@@ -60,6 +61,7 @@ export function depsFor(raw: PluginContext): Deps {
       comment: async (issueId, body, companyId, o) => {
         await withActingAgent(o, (acting) => issues.createComment(issueId, body, companyId, acting));
       },
+      comments: async (issueId, companyId) => (await issues.listComments(issueId, companyId)).map((c) => ({ authorAgentId: c.authorAgentId ?? null, createdAt: new Date(c.createdAt).getTime() })),
       wake: async (issueId, companyId, o) => {
         const r = await withActingAgent(o, (acting) => issues.requestWakeup(issueId, companyId, { reason: o.reason, contextSource: 'orca-bridge', idempotencyKey: o.idempotencyKey, ...acting }));
         return { queued: r.queued };
