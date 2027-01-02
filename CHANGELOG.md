@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.1
+
+- **Reserved lanes come first.** Auto-pick's even spread (0.16.0) sorted by today's use, so a busy reserved lane lost to a less-used shared lane, and BYO-AI rounds landed on `orca-developer-*`. A free lane reserved for the task now always comes before shared lanes.
+
 ## 0.21.0
 
 - **Reserved lanes.** A lane entry can carry `only: ["ALR-123", ...]`: just those tasks may use it, for auto-pick and explicit launches alike, and every other task skips it (lane numbers stay the same). The lane waitlist applies the same rule. Used on 1 Jan for Claude implementation lanes reserved for the BYO-AI slices.

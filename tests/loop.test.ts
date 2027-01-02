@@ -375,3 +375,16 @@ describe('reserved lanes (0.21.0)', () => {
     assert.deepEqual(other.implement.slots.map((x) => x.n), [2], 'lane numbers stay');
   });
 });
+
+describe('reserved lanes first (0.21.1)', () => {
+  test('spread puts a free reserved lane before a less-used shared lane', async () => {
+    const { spread } = await import('../src/pick.ts');
+    const now = Date.UTC(2027, 0, 2, 1, 0);
+    const slots = [{ role: 'implement', n: 1, model: 'claude:s', backup: false, worker: null, only: ['ALR-1'] }, { role: 'implement', n: 2, model: 'opencode:x', backup: false, worker: null }];
+    const used = Array.from({ length: 3 }, (_, i) => ({ lane: 1, purpose: 'implement', launchedAt: now - 1000 * (i + 1), rule: 'claude:s', source: 'launched' }));
+    const c = { occ: { implement: { slots, overflow: [] } }, today: used, now, role: 'implement' } as never;
+    const vs = [{ lane: 1, key: 'claude:s' }, { lane: 2, key: 'opencode:x' }] as never[];
+    const out = spread(c, vs) as unknown as { lane: number }[];
+    assert.equal(out[0]!.lane, 1);
+  });
+});

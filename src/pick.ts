@@ -101,7 +101,10 @@ export function spread(c: PickCtx, fits: Verdict[]): Verdict[] {
     u.n++; u.last = Math.max(u.last, w.launchedAt); use.set(w.lane, u);
   }
   const get = (v: Verdict) => use.get(v.lane ?? -1) ?? { n: 0, last: 0 };
-  return fits.map((v, i) => ({ v, i })).sort((a, b) => get(a.v).n - get(b.v).n || get(a.v).last - get(b.v).last || a.i - b.i).map((x) => x.v);
+  // Lanes reserved for this task (occupancy is already filtered per task) come before shared lanes, whatever their use today.
+  const reserved = new Set(c.occ[c.role].slots.filter((x) => x.only?.length).map((x) => x.n));
+  const res = (v: Verdict) => (v.lane !== null && reserved.has(v.lane) ? 0 : 1);
+  return fits.map((v, i) => ({ v, i })).sort((a, b) => res(a.v) - res(b.v) || get(a.v).n - get(b.v).n || get(a.v).last - get(b.v).last || a.i - b.i).map((x) => x.v);
 }
 
 /** The first lane (or model) auto would take now, or a refusal naming what was tried and why each did not fit. */
